@@ -3542,49 +3542,65 @@ function ntGetPowerSpecByCity(city) {
   };
 }
 
-async function ntFetchFiveAttractionsFromPlacesApi(city) {
+async function ntFetchFourAiAttractions(city) {
   const cleanCity = String(city || "").trim();
   const power = ntGetPowerSpecByCity(cleanCity);
+  const prompt = `رشّح أبرز 4 مناطق سياحية موصى بزيارتها في مدينة "${cleanCity}" بناءً على توصيات الذكاء الاصطناعي وتجارب المسافرين، وأرجع JSON فقط بدون أي نص إضافي بالشكل التالي:
+{
+  "attractions4": [
+    {
+      "name": "اسم المنطقة السياحية",
+      "area": "الحي أو المنطقة داخل ${cleanCity}",
+      "desc": "سبب التوصية بالزيارة ووصف مختصر مفيد بالعربية",
+      "rating": "4.8 ★"
+    }
+  ]
+}
+يجب أن يحتوي المصفوفة attractions4 على 4 مناطق فقط.`;
+
   try {
-    const res = await fetch(
-      `/api/halal-restaurants?city=${encodeURIComponent(cleanCity)}&query=${encodeURIComponent("top tourist attractions landmarks viewpoint beach park")}&limit=10`
-    );
-    if (res.ok) {
-      const payload = await res.json().catch(() => null);
-      const rawList = Array.isArray(payload?.restaurants)
-        ? payload.restaurants
-        : Array.isArray(payload?.results)
-        ? payload.results
-        : [];
-      const nonRestaurants = rawList.filter((item) => !ntIsRestaurantPlace(item));
-      if (nonRestaurants.length >= 3) {
-        const items = nonRestaurants.slice(0, 5).map((item, i) => ({
-          name: String(item.name || `منطقة سياحية ${i + 1}`).trim(),
-          rating: typeof item.rating === "string" && item.rating.includes("★") ? item.rating : "4.8 ★",
-          area: String(item.address || item.cuisine || item.category || cleanCity).trim(),
-          desc: `من أبرز المناطق والمعالم السياحية في ${cleanCity}`,
-          mapUrl: typeof item.mapUrl === "string" && item.mapUrl.startsWith("http")
-            ? item.mapUrl
-            : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${item.name || ""} ${cleanCity}`)}`
-        }));
-        return { attractions5: items, power };
+    const payload = {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      tools: [{ google_search: {} }],
+      generationConfig: {
+        responseMimeType: "application/json"
       }
+    };
+    const result = await callGeminiApi(payload);
+    const rawText = extractGeminiText(result);
+    const parsed = parseJsonLoose(rawText);
+    const aiList = Array.isArray(parsed?.attractions4) ? parsed.attractions4.slice(0, 4) : [];
+
+    if (aiList.length >= 4) {
+      const items = aiList.map((item, idx) => {
+        const name = String(item.name || `منطقة سياحية ${idx + 1}`).trim();
+        const area = String(item.area || cleanCity).trim();
+        return {
+          name,
+          rating: typeof item.rating === "string" && item.rating.trim() ? item.rating.trim() : "4.8 ★",
+          area,
+          desc: String(item.desc || `توصية ذكاء اصطناعي لزيارة ${name} في ${cleanCity}`).trim(),
+          mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${area} ${cleanCity}`)}`
+        };
+      });
+      return { attractions4: items, power };
     }
   } catch (_) {}
 
-  const fallback5 = NT_PLACES_FALLBACK_BY_CITY.default.map((p, idx) => ({
+  const fallback4 = NT_PLACES_FALLBACK_BY_CITY.default.slice(0, 4).map((p, idx) => ({
     ...p,
     name: idx === 0 ? `${p.name} — ${cleanCity}` : p.name,
+    desc: `${p.desc} (توصية افتراضية بالذكاء الاصطناعي لمدينة ${cleanCity})`,
     mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${p.name} ${cleanCity}`)}`
   }));
-  return { attractions5: fallback5, power };
+  return { attractions4: fallback4, power };
 }
 
-function ntRenderFiveAttractionsGrid(attractions5) {
+function ntRenderFourAiAttractionsGrid(attractions4) {
   const attrGrid = document.getElementById("attractions-4-grid");
-  if (!attrGrid || !Array.isArray(attractions5) || !attractions5.length) return;
-  attrGrid.innerHTML = attractions5
-    .slice(0, 5)
+  if (!attrGrid || !Array.isArray(attractions4) || !attractions4.length) return;
+  attrGrid.innerHTML = attractions4
+    .slice(0, 4)
     .map((a, idx) => {
       const safeName = escapeHtml(a.name || "");
       const safeDesc = escapeHtml(a.desc || "");
@@ -3603,7 +3619,7 @@ function ntRenderFiveAttractionsGrid(attractions5) {
             </div>
           </div>
           <div class="flex flex-col items-end gap-1.5 shrink-0">
-            <span class="px-2.5 py-0.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-black">${escapeHtml(a.rating || "4.7 ★")}</span>
+            <span class="px-2.5 py-0.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-black">${escapeHtml(a.rating || "4.8 ★")}</span>
             <a href="${escapeHtml(mapHref)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-[11px] font-black transition">🗺️ الموقع</a>
           </div>
         </div>
@@ -3830,44 +3846,149 @@ function ntNormalizeChatBoxLayout() {
   }
 }
 
+function ntEnsureFloatingChatPopup(chatInput, chatMessages, existingChatBox) {
+  let popup = document.getElementById("nt-floating-chat-popup");
+  if (!popup) {
+    popup = document.createElement("div");
+    popup.id = "nt-floating-chat-popup";
+    popup.className =
+      "fixed bottom-24 inset-x-3 sm:inset-x-auto sm:left-6 z-50 w-auto sm:w-[430px] max-h-[72vh] rounded-3xl bg-white border border-slate-200 shadow-2xl flex flex-col overflow-hidden transition-all duration-200";
+    popup.innerHTML = `
+      <div class="px-4 py-3 bg-gradient-to-l from-slate-950 via-brand-900 to-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
+        <div class="flex items-center gap-2.5">
+          <span class="w-8 h-8 rounded-2xl bg-amber-400 text-slate-950 flex items-center justify-center font-black text-sm">AI</span>
+          <div>
+            <div class="text-xs sm:text-sm font-black leading-tight">مساعد ندلان تورز الذكي</div>
+            <div class="text-[10px] text-amber-200/90 font-bold">اسأل عن الرحلة، الشيك إن، الفندق، أو الوجهة</div>
+          </div>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button
+            type="button"
+            onclick="if (typeof resetAiChat === 'function') resetAiChat();"
+            class="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-[11px] font-extrabold text-amber-200 cursor-pointer"
+          >
+            جديد
+          </button>
+          <button
+            type="button"
+            onclick="ntCloseAssistantChat()"
+            aria-label="إغلاق الشات"
+            class="w-7 h-7 rounded-xl bg-white/10 hover:bg-rose-500/80 text-white text-xs font-black flex items-center justify-center cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+      <div id="nt-popup-chat-body" class="p-3.5 space-y-3 overflow-y-auto flex-1 bg-slate-50/60"></div>
+    `;
+    document.body.appendChild(popup);
+  }
+
+  const body = popup.querySelector("#nt-popup-chat-body");
+  if (body) {
+    // نقل العناصر الحقيقية للشات داخل النافذة المنبثقة بدون تحريك الصفحة
+    const parentCard =
+      existingChatBox ||
+      chatInput?.closest("section, div.rounded-3xl, div.bg-white") ||
+      chatMessages?.parentElement;
+
+    if (parentCard && parentCard.id !== "nt-floating-chat-popup") {
+      // إذا كان الصندوق الأصلي مخفياً بـ hidden، نظهره داخل البوب أب ونخفي الغلاف الخارجي الفائض فقط إذا كان مودالاً
+      parentCard.classList.remove("hidden");
+      if (parentCard.style.display === "none") {
+        parentCard.style.display = "block";
+      }
+      if (!popup.contains(parentCard)) {
+        // نحفظ مرجع المكان الأصلي لإعادته عند الإغلاق
+        if (!popup._origParent && parentCard.parentElement) {
+          popup._origParent = parentCard.parentElement;
+          popup._origNextSibling = parentCard.nextSibling;
+        }
+        body.appendChild(parentCard);
+      }
+    } else {
+      if (chatMessages && !popup.contains(chatMessages)) {
+        chatMessages.classList.remove("hidden");
+        body.appendChild(chatMessages);
+      }
+      const formEl = chatInput?.closest("form");
+      if (formEl && !popup.contains(formEl)) {
+        formEl.classList.remove("hidden");
+        body.appendChild(formEl);
+      }
+    }
+  }
+
+  return popup;
+}
+
+function ntCloseAssistantChat() {
+  const popup = document.getElementById("nt-floating-chat-popup");
+  if (popup) {
+    if (popup._origParent) {
+      const moved = popup.querySelector("#ai-chat-panel, #ai-chat-modal") || popup._origParent.querySelector("[data-nt-moved-chat]");
+      if (moved) {
+        if (popup._origNextSibling && popup._origNextSibling.parentNode === popup._origParent) {
+          popup._origParent.insertBefore(moved, popup._origNextSibling);
+        } else {
+          popup._origParent.appendChild(moved);
+        }
+      }
+    }
+    popup.classList.add("hidden");
+  }
+}
+
 function ntFocusAssistantChat() {
-  ntNormalizeChatBoxLayout();
-  const chatInput = document.getElementById("ai-chat-input");
+  ntHideLegacyFloatingChatElements();
+
+  // التأكد من تهيئة ترحيب الشات حتى لو لم يُستدعَ مسبقاً
   const chatMessages = document.getElementById("ai-chat-messages");
+  if (chatMessages && chatMessages.children.length === 0 && typeof initAiChatForBooking === "function") {
+    const fallbackBooking = activeCustomerBooking || {
+      firstName: "ضيفنا",
+      lastName: "الكريم",
+      destination: NT_V3_STATE.lastCity || "وجهتك السياحية",
+      pnr: "NADLAN"
+    };
+    initAiChatForBooking(fallbackBooking);
+  }
+
+  const chatInput = document.getElementById("ai-chat-input");
   const chatBox =
     document.getElementById("ai-chat-panel") ||
     document.getElementById("ai-chat-modal") ||
     chatInput?.closest("section, div.rounded-3xl, div.bg-white") ||
     chatMessages?.parentElement;
 
-  if (chatBox && chatBox.classList.contains("hidden")) {
-    chatBox.classList.remove("hidden");
-    if (chatBox.id && chatBox.id.includes("modal")) {
-      chatBox.classList.add("flex");
+  const popup = ntEnsureFloatingChatPopup(chatInput, chatMessages, chatBox);
+  if (popup) {
+    const wasHidden = popup.classList.contains("hidden");
+    popup.classList.remove("hidden");
+    if (!wasHidden && popup.dataset.ntJustOpened !== "1") {
+      // إذا كان مفتوحاً مسبقاً، نركّز المؤشر ولا نحرك الصفحة
     }
+    popup.dataset.ntJustOpened = "1";
+    setTimeout(() => {
+      popup.dataset.ntJustOpened = "0";
+    }, 200);
   }
 
-  ntNormalizeChatBoxLayout();
-
-  if (chatBox) {
-    const rect = chatBox.getBoundingClientRect();
-    const targetY = rect.top + window.scrollY - 24;
-    window.scrollTo({ top: Math.max(0, targetY), behavior: "smooth" });
+  if (chatMessages) {
+    chatMessages.style.maxHeight = "260px";
+    chatMessages.style.overflowY = "auto";
+    chatMessages.scrollTop = chatMessages.scrollHeight;
   }
 
-  setTimeout(() => {
-    ntNormalizeChatBoxLayout();
-    if (chatInput) {
+  // عدم تغيير scrollTop أو window.scrollTo نهائياً لكي لا ترفع أو تنزل الصفحة
+  if (chatInput) {
+    setTimeout(() => {
       try {
         chatInput.focus({ preventScroll: true });
-      } catch (_) {
-        chatInput.focus();
-      }
-    }
-    if (chatMessages) {
-      chatMessages.scrollTop = chatMessages.scrollHeight;
-    }
-  }, 300);
+      } catch (_) {}
+    }, 50);
+  }
 }
 
 // تحديث دالة جلب معلومات الوجهة لتشمل 5 مناطق عبر نفس API المطاعم وبدون الاعتماد على Gemini للمناطق/المطاعم/الكهرباء
@@ -3894,24 +4015,24 @@ if (_origFetchDestIntelV3) {
     try {
       const liveWeather = typeof fetchWeatherFromApi === "function" ? await fetchWeatherFromApi(cleanCity) : null;
       const fsqHalal = typeof fetchHalalRestaurantsFromFoursquare === "function" ? await fetchHalalRestaurantsFromFoursquare(cleanCity) : null;
-      const placesPack = await ntFetchFiveAttractionsFromPlacesApi(cleanCity);
+      const aiPack = await ntFetchFourAiAttractions(cleanCity);
       const finalHalalList = (fsqHalal && fsqHalal.length) ? fsqHalal : ntBuildFallbackHalalRestaurants(cleanCity);
 
       renderDestinationSections(cleanCity, {
         ...(liveWeather ? { weather5Days: liveWeather } : {}),
-        attractions5: placesPack.attractions5,
+        attractions4: aiPack.attractions4,
         halalRestaurants5: finalHalalList,
-        power: placesPack.power
+        power: aiPack.power
       });
-      ntRenderFiveAttractionsGrid(placesPack.attractions5);
+      ntRenderFourAiAttractionsGrid(aiPack.attractions4);
     } catch (_) {
-      const placesPack = await ntFetchFiveAttractionsFromPlacesApi(cleanCity);
+      const aiPack = await ntFetchFourAiAttractions(cleanCity);
       renderDestinationSections(cleanCity, {
-        attractions5: placesPack.attractions5,
+        attractions4: aiPack.attractions4,
         halalRestaurants5: ntBuildFallbackHalalRestaurants(cleanCity),
-        power: placesPack.power
+        power: aiPack.power
       });
-      ntRenderFiveAttractionsGrid(placesPack.attractions5);
+      ntRenderFourAiAttractionsGrid(aiPack.attractions4);
     } finally {
       if (dots) dots.classList.add("hidden");
     }
@@ -3922,12 +4043,12 @@ const _origRenderDestSectionsV3 = typeof renderDestinationSections === "function
 if (_origRenderDestSectionsV3) {
   renderDestinationSections = function(city, data) {
     const safeData = Object.assign({}, data || {});
-    if (Array.isArray(safeData.attractions5) && safeData.attractions5.length) {
-      safeData.attractions4 = safeData.attractions5.slice(0, 5);
+    if (Array.isArray(safeData.attractions4) && safeData.attractions4.length) {
+      safeData.attractions4 = safeData.attractions4.slice(0, 4);
     }
     _origRenderDestSectionsV3.call(this, city, safeData);
-    if (Array.isArray(safeData.attractions5) && safeData.attractions5.length) {
-      ntRenderFiveAttractionsGrid(safeData.attractions5);
+    if (Array.isArray(safeData.attractions4) && safeData.attractions4.length) {
+      ntRenderFourAiAttractionsGrid(safeData.attractions4);
     }
   };
 }
