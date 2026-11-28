@@ -853,7 +853,71 @@ async function processExtractedFile(file, targetType) {
 }
 
 
+let pendingPasteTargetType = null;
 
+function triggerPasteExtract(targetType = null) {
+  if (targetType) {
+    extractTargetType = targetType;
+    pendingPasteTargetType = targetType;
+  } else {
+    pendingPasteTargetType = null;
+  }
+  showToast(
+    targetType
+      ? "الآن اضغط Ctrl+V (أو Cmd+V) للصق صورة الاستخراج"
+      : "يمكنك لصق صورة التذكرة أو الحجز مباشرة باستخدام Ctrl+V أو Cmd+V"
+  );
+}
+
+function getPastedImageFile(clipboardData) {
+  const items = clipboardData?.items;
+  if (!items) return null;
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item.kind === "file" && item.type && item.type.startsWith("image/")) {
+      const blob = item.getAsFile();
+      if (!blob) continue;
+      const ext = (item.type.split("/")[1] || "png").replace("+xml", "").split(";")[0];
+      return new File([blob], `pasted-booking-${Date.now()}.${ext}`, {
+        type: item.type
+      });
+    }
+  }
+  return null;
+}
+
+document.addEventListener("paste", async (event) => {
+  const adminSec = document.getElementById("admin-section");
+  const isAdminVisible = adminSec && !adminSec.classList.contains("hidden");
+  if (!isAdminVisible) return;
+
+  const activeEl = document.activeElement;
+  const isTextInput =
+    activeEl &&
+    (activeEl.tagName === "INPUT" ||
+      activeEl.tagName === "TEXTAREA" ||
+      activeEl.isContentEditable);
+
+  // السماح باللصق النصي الطبيعي داخل حقول النص، إلا إذا كان المستخدم ينتظر لصق صورة
+  const pastedFile = getPastedImageFile(event.clipboardData);
+  if (!pastedFile) return;
+  if (isTextInput && !pendingPasteTargetType) return;
+
+  event.preventDefault();
+
+  if (pendingPasteTargetType) {
+    extractTargetType = pendingPasteTargetType;
+    pendingPasteTargetType = null;
+  }
+
+  await handleExtractFileSelected({
+    target: {
+      files: [pastedFile],
+      value: ""
+    }
+  });
+});
 
 async function handleExtractFileSelected(event) {
   const file = event.target?.files?.[0];
@@ -2376,6 +2440,7 @@ async function resolvePairRate(fromCode, toCode) {
 }
 
 async function fetchAndConvertCurrency(overrideToCode = null) {
+  ensureCurrencySelectHasAllCurrencies();
   const fromEl = document.getElementById("currency-from-select");
   const toEl = document.getElementById("currency-to-select");
   const badgeEl = document.getElementById("currency-rate-badge");
@@ -2542,11 +2607,133 @@ function ntGetDestinationDailyUsdPerPerson(destCity) {
 }
 
 function ntEnsureExpenseEstimatorCard(destCity, booking) {
-  const host = document.getElementById("nt-quick-tools-container");
-  if (host) host.remove();
+  const currencySection =
+    document.getElementById("currency-converter-card") ||
+    document.getElementById("currency-amount-input")?.closest("section, div.rounded-3xl, div.bg-white") ||
+    document.getElementById("weather-5days-grid")?.parentElement?.parentElement;
+
+  const paxCount = Math.max(1, (booking?.passengers && booking.passengers.length) || 1);
+  const destCode = detectDestinationCurrencyCode(destCity);
+  const destMeta = getCurrencyMeta(destCode);
+  const perDay = ntGetDestinationDailyUsdPerPerson(destCity);
+
+  // حساب إجمالي يومي تقريبي للشخص ولجميع الأشخاص في الحجز (بدون تسوق: طعام + تاكسي فقط)
+  const personDailyUsd = perDay.foodPerPerson + perDay.taxiPerPerson;
+  const groupDailyUsd = personDailyUsd * paxCount;
+  const groupFoodDailyUsd = perDay.foodPerPerson * paxCount;
+  const groupTaxiDailyUsd = perDay.taxiPerPerson * paxCount;
+
+  const destRate = computeFallbackRate("USD", destCode) || 1;
+  const ilsRate = computeFallbackRate("USD", "ILS") || 3.72;
+
+  const groupDailyLocal = Math.round(groupDailyUsd * destRate);
+  const groupDailyIls = Math.round(groupDailyUsd * ilsRate);
+
+  let host = document.getElementById("nt-quick-tools-container");
+  if (!host) {
+    host = document.createElement("div");
+    host.id = "nt-quick-tools-container";
+    host.className = "mt-5 space-y-4";
+    if (currencySection && currencySection.parentElement) {
+      currencySection.insertAdjacentElement("afterend", host);
+    } else {
+      const dash = document.getElementById("customer-dashboard");
+      if (dash) dash.appendChild(host);
+    }
+  }
+
+  host.innerHTML = `
+    <div class="rounded-3xl bg-white border border-slate-200 p-4 sm:p-5 shadow-2xs space-y-3.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 class="text-sm sm:text-base font-black text-slate-900">⚡ تحويل سريع متبادل بين عملتين</h4>
+          <p class="text-[11px] font-bold text-slate-500">اكتب المبلغ في أي خانة وسيظهر التحويل تلقائياً في الخانة الأخرى (يشمل البات التايلندي THB والشيكل والعملات الرئيسية)</p>
+        </div>
+        <span id="nt-direct-rate-info" class="px-3 py-1 rounded-full bg-brand-50 text-brand-900 border border-brand-200 text-xs font-black" dir="ltr">1 USD ≈ ${ilsRate.toFixed(4)} ILS</span>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="rounded-2xl border border-slate-200 bg-slate-50 p-3 flex items-center justify-between gap-2">
+          <select id="nt-direct-from-select" onchange="ntOnDirectFromChange()" class="bg-transparent text-xs sm:text-sm font-black text-slate-900 focus:outline-none cursor-pointer">
+            ${CURRENCY_CATALOG.map((c) => `<option value="${c.code}" ${c.code === "USD" ? "selected" : ""}>${c.labelAr} (${c.code})</option>`).join("")}
+          </select>
+          <span class="h-6 w-px bg-slate-300"></span>
+          <input
+            id="nt-direct-from-amount"
+            type="number"
+            step="any"
+            value="100"
+            oninput="ntConvertFromLeft(this.value)"
+            class="w-28 sm:w-32 text-left bg-transparent text-sm sm:text-base font-black text-slate-950 focus:outline-none"
+            dir="ltr"
+          />
+        </div>
+
+        <div class="rounded-2xl border border-slate-200 bg-slate-50 p-3 flex items-center justify-between gap-2">
+          <select id="nt-direct-to-select" onchange="ntOnDirectToChange()" class="bg-transparent text-xs sm:text-sm font-black text-slate-900 focus:outline-none cursor-pointer">
+            ${CURRENCY_CATALOG.map((c) => `<option value="${c.code}" ${c.code === "ILS" ? "selected" : ""}>${c.labelAr} (${c.code})</option>`).join("")}
+          </select>
+          <span class="h-6 w-px bg-slate-300"></span>
+          <input
+            id="nt-direct-to-amount"
+            type="number"
+            step="any"
+            oninput="ntConvertFromRight(this.value)"
+            class="w-28 sm:w-32 text-left bg-transparent text-sm sm:text-base font-black text-brand-900 focus:outline-none"
+            dir="ltr"
+          />
+        </div>
+      </div>
+    </div>
+
+    <div class="rounded-3xl bg-gradient-to-br from-slate-900 via-brand-950 to-slate-900 text-white p-4 sm:p-5 shadow-sm border border-amber-400/30 space-y-3.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <span class="inline-block px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[11px] font-black mb-1">💡 تقدير تقريبي للمصروف اليومي</span>
+          <h4 class="text-sm sm:text-base font-black text-white">مصروف الطعام والتاكسي لـ (${paxCount} ${paxCount === 1 ? "شخص" : paxCount === 2 ? "شخصين" : "أشخاص"}) في ${escapeHtml(destCity || "الوجهة")}</h4>
+        </div>
+        <span class="px-3 py-1 rounded-xl bg-white/10 text-amber-200 text-xs font-black">بدون تسوق</span>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div class="rounded-2xl bg-white/10 border border-white/15 p-3">
+          <span class="block text-[11px] text-slate-200 font-bold">المتوسط اليومي لـ ${paxCount} ${paxCount === 1 ? "شخص" : "أشخاص"} (بالدولار)</span>
+          <span class="text-base sm:text-lg font-black text-amber-300" dir="ltr">~$${groupDailyUsd} / يوم</span>
+          <span class="block text-[11px] text-slate-300 mt-0.5">حوالي $${personDailyUsd} للشخص الواحد يومياً</span>
+        </div>
+
+        <div class="rounded-2xl bg-white/10 border border-white/15 p-3">
+          <span class="block text-[11px] text-slate-200 font-bold">بعملة الوجهة (${escapeHtml(destMeta.labelAr)} ${destCode})</span>
+          <span class="text-base sm:text-lg font-black text-emerald-300" dir="ltr">~${groupDailyLocal.toLocaleString("en-US")} ${destCode} / يوم</span>
+          <span class="block text-[11px] text-slate-300 mt-0.5">طعام: ~$${groupFoodDailyUsd} • تاكسي: ~$${groupTaxiDailyUsd}</span>
+        </div>
+
+        <div class="rounded-2xl bg-white/10 border border-white/15 p-3">
+          <span class="block text-[11px] text-slate-200 font-bold">المقابل التقريبي بالشيكل (ILS)</span>
+          <span class="text-base sm:text-lg font-black text-sky-300" dir="ltr">~${groupDailyIls.toLocaleString("en-US")} ₪ / يوم</span>
+          <span class="block text-[11px] text-slate-300 mt-0.5">يتغير حسب مستوى المطاعم والتنقل</span>
+        </div>
+      </div>
+
+      <p class="text-[11px] sm:text-xs text-amber-100/95 bg-amber-400/10 border border-amber-300/25 rounded-2xl px-3.5 py-2.5 leading-relaxed">
+        ⚠️ <strong>تنويه للزبون:</strong> هذا الحساب <strong>تقريبي واسترشادي فقط</strong> لوجبات الطعام اليومية والتنقل بالتاكسي لعدد (${paxCount}) مسافرين في الحجز ولا يشمل التسوق أو الجولات أو الفنادق، وقد يختلف المصروف الفعلي حسب اختيار المطاعم والمسافات.
+      </p>
+    </div>
+  `;
+
+  ensureCurrencySelectHasAllCurrencies();
+  ntSyncDirectRate("USD", "ILS").then(() => {
+    const leftVal = document.getElementById("nt-direct-from-amount")?.value || "100";
+    ntConvertFromLeft(leftVal);
+  });
 }
 
-
+window.addEventListener("DOMContentLoaded", () => {
+  setTimeout(() => {
+    ensureCurrencySelectHasAllCurrencies();
+    ntEnsureExpenseEstimatorCard(lastKnownDestinationCity || "تايلاند", activeCustomerBooking);
+  }, 150);
+});
 
 async function fetchDestinationIntelligence(city) {
   const cleanCity = String(city || "").trim();
@@ -2646,6 +2833,12 @@ async function fetchHalalRestaurantsFromFoursquare(city) {
     renderDestinationSections(cleanCity, { halalRestaurants5: fsqHalal });
   }
 
+  // ضبط عملة الوجهة تلقائياً وجلب سعر الصرف مجاناً عبر Frankfurter
+  lastKnownDestinationCity = cleanCity;
+  ensureCurrencySelectHasAllCurrencies();
+  ntEnsureExpenseEstimatorCard(cleanCity, activeCustomerBooking);
+  const suggestedCurrency = detectDestinationCurrencyCode(cleanCity);
+  fetchAndConvertCurrency(suggestedCurrency);
 
   const cacheKey = DEST_CACHE_PREFIX + cleanCity.toLowerCase();
   try {
@@ -3227,4 +3420,345 @@ function ntCustomerVoucherUi(idx, stationType, booking) {
       <span class="px-3 py-1.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-black">🚫 التحميل لملفات PDF فقط</span>
     </div>
   `;
+}
+
+
+// =======================================================================
+// ندلان تورز — شريط سفلي مثبت بنمط واتساب + شات دائري بين القسم 2 و 3 + 5 مناطق بدون Gemini (app-v3.js)
+// =======================================================================
+const NT_V3_STATE = {
+  activeTab: "trip", // "trip" | "weather" | "explore" | "budget"
+  lastCity: ""
+};
+
+const NT_PLACES_FALLBACK_BY_CITY = {
+  default: [
+    { name: "البلدة القديمة والأسواق التاريخية", rating: "4.8 ★", area: "وسط المدينة", desc: "أزقة تاريخية وأسواق شعبية ومقاهي محلية." },
+    { name: "الكورنيش والواجهة البحرية", rating: "4.7 ★", area: "الواجهة البحرية", desc: "ممشى مفتوح مثالي للمشي في المساء والتقاط الصور." },
+    { name: "الحديقة النباتية والمتنزهات الكبرى", rating: "4.8 ★", area: "الضواحي الخضراء", desc: "مساحات خضراء واسعة ومناسبة للعائلات والاسترخاء." },
+    { name: "نقطة الإطلالة البانورامية", rating: "4.9 ★", area: "المرتفعات", desc: "إطلالة شاملة على المدينة ومعالمها الرئيسية." },
+    { name: "الحي الحديث ومراكز التسوق", rating: "4.6 ★", area: "المركز التجاري", desc: "محلات تجارية ومطاعم ومرافق خدمات متكاملة." }
+  ]
+};
+
+function ntGetPowerSpecByCity(city) {
+  const t = String(city || "").toLowerCase();
+  if (/لندن|بريطانيا|المملكة المتحدة|london|uk|united kingdom/.test(t)) {
+    return {
+      voltage: "230V / 50Hz",
+      plugType: "Type G (ثلاثي مستطيل مع فيوز داخلي)",
+      category: "UK",
+      notes: "المقابس البريطانية تحتوي غالباً على مفتاح تشغيل وفيوز أمان داخل القابس؛ يُنصح بمحول Type G."
+    };
+  }
+  if (/نيويورك|لوس أنجلوس|أمريكا|الولايات المتحدة|new york|los angeles|usa|كندا|canada/.test(t)) {
+    return {
+      voltage: "120V / 60Hz",
+      plugType: "Type A / B",
+      category: "US",
+      notes: "الجهد الكهربائي 120V بتردد 60Hz؛ تأكد من توافق شواحن الأجهزة الحساسة قبل التوصيل."
+    };
+  }
+  if (/تايلاند|بانكوك|بوكيت|شيانغ|باتايا|thailand|bangkok|phuket|chiang|pattaya/.test(t)) {
+    return {
+      voltage: "220V / 50Hz",
+      plugType: "Type A / B / C / O",
+      category: "EU",
+      notes: "تتوفر مقابس ثنائية وثلاثية متنوعة في الفنادق، ومحول السفر الثنائي/العالمي يغطي معظم الاستخدامات."
+    };
+  }
+  return {
+    voltage: "230V / 50Hz",
+    plugType: "Type C / F (Schuko)",
+    category: "EU",
+    notes: "الفيش الأوروبي القياسي ثنائي الدبابيس (Type C / F) هو الأكثر انتشاراً في الفنادق والمرافق السياحية."
+  };
+}
+
+async function ntFetchFiveAttractionsFromPlacesApi(city) {
+  const cleanCity = String(city || "").trim();
+  const power = ntGetPowerSpecByCity(cleanCity);
+  try {
+    const res = await fetch(
+      `/api/halal-restaurants?city=${encodeURIComponent(cleanCity)}&query=${encodeURIComponent("tourist attractions sightseeing")}&limit=5`
+    );
+    if (res.ok) {
+      const payload = await res.json().catch(() => null);
+      const rawList = Array.isArray(payload?.restaurants)
+        ? payload.restaurants
+        : Array.isArray(payload?.results)
+        ? payload.results
+        : [];
+      if (rawList.length) {
+        const items = rawList.slice(0, 5).map((item, i) => ({
+          name: String(item.name || `منطقة سياحية ${i + 1}`).trim(),
+          rating: typeof item.rating === "string" && item.rating.includes("★") ? item.rating : "4.7 ★",
+          area: String(item.cuisine || item.category || item.address || cleanCity).trim(),
+          desc: String(item.address || item.cuisine || `من أبرز المناطق للزيارة في ${cleanCity}`).trim(),
+          mapUrl: typeof item.mapUrl === "string" && item.mapUrl.startsWith("http")
+            ? item.mapUrl
+            : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${item.name || ""} ${cleanCity}`)}`
+        }));
+        return { attractions5: items, power };
+      }
+    }
+  } catch (_) {}
+
+  const fallback5 = NT_PLACES_FALLBACK_BY_CITY.default.map((p, idx) => ({
+    ...p,
+    name: idx === 0 ? `${p.name} — ${cleanCity}` : p.name,
+    mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${p.name} ${cleanCity}`)}`
+  }));
+  return { attractions5: fallback5, power };
+}
+
+function ntRenderFiveAttractionsGrid(attractions5) {
+  const attrGrid = document.getElementById("attractions-4-grid");
+  if (!attrGrid || !Array.isArray(attractions5) || !attractions5.length) return;
+  attrGrid.innerHTML = attractions5
+    .slice(0, 5)
+    .map((a, idx) => {
+      const safeName = escapeHtml(a.name || "");
+      const safeDesc = escapeHtml(a.desc || "");
+      const safeArea = escapeHtml(a.area || "");
+      const mapHref = a.mapUrl && /^https?:\/\//i.test(a.mapUrl)
+        ? a.mapUrl
+        : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(a.name || "")}`;
+      return `
+        <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-start justify-between gap-3">
+          <div class="flex items-start gap-3">
+            <span class="w-7 h-7 rounded-xl bg-brand-700 text-white text-xs font-black flex items-center justify-center shrink-0">${idx + 1}</span>
+            <div>
+              <h4 class="text-sm font-black text-slate-900">${safeName}</h4>
+              <p class="text-xs text-slate-600 mt-0.5 leading-relaxed">${safeDesc}</p>
+              ${safeArea ? `<span class="inline-block mt-1 text-[11px] font-bold text-slate-500">📍 ${safeArea}</span>` : ""}
+            </div>
+          </div>
+          <div class="flex flex-col items-end gap-1.5 shrink-0">
+            <span class="px-2.5 py-0.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-black">${escapeHtml(a.rating || "4.7 ★")}</span>
+            <a href="${escapeHtml(mapHref)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-[11px] font-black transition">🗺️ الموقع</a>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+// تهيئة العناصر داخل لوحة الزبون: شريط سفلي مثبت، زر شات دائري بين القسم 2 و 3، وقسم المصروف
+function ntEnsureCustomerLayoutEnhancements(city, booking) {
+  const dash = document.getElementById("customer-dashboard");
+  if (!dash) return;
+
+  // 1. قسم تقدير المصروف داخل نفس حاوية العملات/الميزانية إن وجدت أو داخل الداشبورد
+  const currencyBox = document.getElementById("currency-converter-card") || document.getElementById("currency-result-text")?.closest("div.bg-white, div.rounded-3xl, section") || null;
+  let budgetCard = document.getElementById("nt-v3-expense-estimator");
+  if (!budgetCard) {
+    budgetCard = document.createElement("div");
+    budgetCard.id = "nt-v3-expense-estimator";
+    budgetCard.className = "bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-2xs mt-4";
+    if (currencyBox && currencyBox.parentNode) {
+      currencyBox.parentNode.insertBefore(budgetCard, currencyBox.nextSibling);
+    } else {
+      dash.appendChild(budgetCard);
+    }
+  }
+  const paxCount = Math.max(1, (booking?.passengers || []).length || 1);
+  const dailyRates = ntGetDestinationDailyUsdPerPerson(city);
+  const estFoodUsd = dailyRates.foodPerPerson * paxCount;
+  const estTaxiUsd = dailyRates.taxiPerPerson * paxCount;
+  const estTotalUsd = estFoodUsd + estTaxiUsd;
+  budgetCard.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+      <div class="flex items-center gap-2">
+        <span class="w-7 h-7 rounded-xl bg-emerald-700 text-white text-xs font-black flex items-center justify-center">💰</span>
+        <h3 class="text-sm sm:text-base font-black text-slate-900">تقدير المصروف اليومي (${escapeHtml(city || "الوجهة")})</h3>
+      </div>
+      <span class="px-3 py-1 rounded-full bg-emerald-50 text-emerald-900 border border-emerald-200 text-xs font-black">${paxCount} ${paxCount === 1 ? "مسافر" : "مسافرين"}</span>
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-center">
+      <div class="rounded-2xl bg-slate-50 border border-slate-200 p-3">
+        <span class="block text-[11px] font-bold text-slate-500">🍽️ تقدير الطعام / يوم</span>
+        <span class="text-sm font-black text-slate-900">≈ $${estFoodUsd}</span>
+      </div>
+      <div class="rounded-2xl bg-slate-50 border border-slate-200 p-3">
+        <span class="block text-[11px] font-bold text-slate-500">🚕 تقدير التاكسي / يوم</span>
+        <span class="text-sm font-black text-slate-900">≈ $${estTaxiUsd}</span>
+      </div>
+      <div class="rounded-2xl bg-amber-50 border border-amber-200 p-3">
+        <span class="block text-[11px] font-bold text-amber-950">📊 الإجمالي التقريبي / يوم</span>
+        <span class="text-sm font-black text-amber-950">≈ $${estTotalUsd}</span>
+      </div>
+    </div>
+    <p class="text-[11px] text-slate-500 font-semibold">تقدير استرشادي للمصاريف اليومية الأساسية حسب عدد المسافرين في الحجز.</p>
+  `;
+
+  // 2. زر الشات الدائري المرتب بين القسم الثاني (الطقس) والقسم الثالث (أبرز المناطق)
+  const weatherSection = document.getElementById("weather-5days-grid")?.closest("section, div.rounded-3xl, div.bg-white") || null;
+  const attractionsSection = document.getElementById("attractions-4-grid")?.closest("section, div.rounded-3xl, div.bg-white") || null;
+  let midChatWrap = document.getElementById("nt-v3-mid-chat-orb");
+  if (!midChatWrap) {
+    midChatWrap = document.createElement("div");
+    midChatWrap.id = "nt-v3-mid-chat-orb";
+    midChatWrap.className = "my-4 flex items-center justify-center gap-3";
+    midChatWrap.innerHTML = `
+      <div class="h-px flex-1 bg-slate-200"></div>
+      <button
+        type="button"
+        onclick="ntFocusAssistantChat()"
+        aria-label="مساعد ندلان تورز الذكي"
+        title="اسأل مساعد ندلان تورز الذكي"
+        class="w-14 h-14 rounded-full bg-gradient-to-br from-brand-700 via-brand-800 to-slate-950 text-amber-300 border-2 border-amber-400 shadow-lg hover:scale-105 active:scale-95 transition flex flex-col items-center justify-center cursor-pointer"
+      >
+        <span class="text-lg leading-none">💬</span>
+        <span class="text-[10px] font-black text-white mt-0.5">شات</span>
+      </button>
+      <div class="h-px flex-1 bg-slate-200"></div>
+    `;
+  }
+  if (weatherSection && weatherSection.parentNode) {
+    if (attractionsSection && attractionsSection.parentNode === weatherSection.parentNode) {
+      weatherSection.parentNode.insertBefore(midChatWrap, attractionsSection);
+    } else if (weatherSection.nextSibling) {
+      weatherSection.parentNode.insertBefore(midChatWrap, weatherSection.nextSibling);
+    }
+  }
+
+  // 3. شريط سفلي مثبت بنمط واتساب في عرض الجوال/الزبون مع 4 أقسام واضحة
+  let bottomBar = document.getElementById("nt-v3-whatsapp-bottom-bar");
+  if (!bottomBar) {
+    bottomBar = document.createElement("nav");
+    bottomBar.id = "nt-v3-whatsapp-bottom-bar";
+    bottomBar.setAttribute("aria-label", "أقسام الرحلة السريعة");
+    bottomBar.className = "fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-6px_24px_rgba(15,23,42,0.08)] px-2 py-1.5";
+    bottomBar.innerHTML = `
+      <div class="max-w-3xl mx-auto grid grid-cols-4 gap-1 text-center">
+        <button id="nt-v3-tab-trip" type="button" onclick="ntSelectBottomSection('trip')" class="nt-v3-nav-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer bg-brand-700 text-white">
+          <span class="text-base leading-none">✈️</span>
+          <span class="mt-1 truncate">الرحلة</span>
+        </button>
+        <button id="nt-v3-tab-weather" type="button" onclick="ntSelectBottomSection('weather')" class="nt-v3-nav-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer text-slate-700 hover:bg-slate-100">
+          <span class="text-base leading-none">🌤️</span>
+          <span class="mt-1 truncate">الطقس</span>
+        </button>
+        <button id="nt-v3-tab-explore" type="button" onclick="ntSelectBottomSection('explore')" class="nt-v3-nav-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer text-slate-700 hover:bg-slate-100">
+          <span class="text-base leading-none">📍</span>
+          <span class="mt-1 truncate">المناطق والمطاعم</span>
+        </button>
+        <button id="nt-v3-tab-budget" type="button" onclick="ntSelectBottomSection('budget')" class="nt-v3-nav-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer text-slate-700 hover:bg-slate-100">
+          <span class="text-base leading-none">💱</span>
+          <span class="mt-1 truncate">العملات والمصروف</span>
+        </button>
+      </div>
+    `;
+    document.body.appendChild(bottomBar);
+    document.body.style.paddingBottom = "76px";
+  }
+
+  ntUpdateBottomBarActiveState(NT_V3_STATE.activeTab);
+}
+
+function ntUpdateBottomBarActiveState(tabKey) {
+  NT_V3_STATE.activeTab = tabKey;
+  const map = {
+    trip: "nt-v3-tab-trip",
+    weather: "nt-v3-tab-weather",
+    explore: "nt-v3-tab-explore",
+    budget: "nt-v3-tab-budget"
+  };
+  Object.entries(map).forEach(([k, id]) => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    if (k === tabKey) {
+      btn.className = "nt-v3-nav-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer bg-brand-700 text-white shadow-2xs";
+    } else {
+      btn.className = "nt-v3-nav-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer text-slate-700 hover:bg-slate-100";
+    }
+  });
+}
+
+function ntSelectBottomSection(tabKey) {
+  ntUpdateBottomBarActiveState(tabKey);
+  let targetEl = null;
+  if (tabKey === "trip") {
+    targetEl = document.getElementById("customer-stages-list");
+  } else if (tabKey === "weather") {
+    targetEl = document.getElementById("weather-5days-grid")?.closest("section, div.rounded-3xl, div.bg-white") || document.getElementById("weather-5days-grid");
+  } else if (tabKey === "explore") {
+    targetEl = document.getElementById("attractions-4-grid")?.closest("section, div.rounded-3xl, div.bg-white") || document.getElementById("attractions-4-grid");
+  } else if (tabKey === "budget") {
+    targetEl = document.getElementById("currency-converter-card") || document.getElementById("nt-v3-expense-estimator") || document.getElementById("currency-result-text")?.closest("div.rounded-3xl, div.bg-white");
+  }
+
+  if (targetEl) {
+    const y = targetEl.getBoundingClientRect().top + window.scrollY - 76;
+    window.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+  }
+}
+
+function ntFocusAssistantChat() {
+  const chatInput = document.getElementById("ai-chat-input");
+  const chatBox = chatInput?.closest("section, div.rounded-3xl, div.bg-white") || document.getElementById("ai-chat-messages")?.parentElement;
+  if (chatBox) {
+    const y = chatBox.getBoundingClientRect().top + window.scrollY - 76;
+    window.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+  }
+  setTimeout(() => {
+    if (chatInput) chatInput.focus();
+  }, 350);
+}
+
+// تحديث دالة جلب معلومات الوجهة لتشمل 5 مناطق عبر نفس API المطاعم وبدون الاعتماد على Gemini للمناطق/المطاعم/الكهرباء
+const _origRenderCustomerDashboardV3 = typeof renderCustomerDashboard === "function" ? renderCustomerDashboard : null;
+if (_origRenderCustomerDashboardV3) {
+  renderCustomerDashboard = function(booking) {
+    _origRenderCustomerDashboardV3.call(this, booking);
+    NT_V3_STATE.lastCity = booking?.destination || "";
+    ntEnsureCustomerLayoutEnhancements(NT_V3_STATE.lastCity, booking);
+  };
+}
+
+const _origFetchDestIntelV3 = typeof fetchDestinationIntelligence === "function" ? fetchDestinationIntelligence : null;
+if (_origFetchDestIntelV3) {
+  fetchDestinationIntelligence = async function(city) {
+    const cleanCity = String(city || "").trim();
+    if (!cleanCity) return;
+    NT_V3_STATE.lastCity = cleanCity;
+    ntEnsureCustomerLayoutEnhancements(cleanCity, activeCustomerBooking);
+
+    const dots = document.getElementById("dest-loading-dots");
+    if (dots) dots.classList.remove("hidden");
+
+    try {
+      const liveWeather = typeof fetchWeatherFromApi === "function" ? await fetchWeatherFromApi(cleanCity) : null;
+      const fsqHalal = typeof fetchHalalRestaurantsFromFoursquare === "function" ? await fetchHalalRestaurantsFromFoursquare(cleanCity) : null;
+      const placesPack = await ntFetchFiveAttractionsFromPlacesApi(cleanCity);
+
+      renderDestinationSections(cleanCity, {
+        ...(liveWeather ? { weather5Days: liveWeather } : {}),
+        attractions5: placesPack.attractions5,
+        ...(fsqHalal && fsqHalal.length ? { halalRestaurants5: fsqHalal } : {}),
+        power: placesPack.power
+      });
+      ntRenderFiveAttractionsGrid(placesPack.attractions5);
+    } catch (_) {
+      const placesPack = await ntFetchFiveAttractionsFromPlacesApi(cleanCity);
+      renderDestinationSections(cleanCity, {
+        attractions5: placesPack.attractions5,
+        power: placesPack.power
+      });
+      ntRenderFiveAttractionsGrid(placesPack.attractions5);
+    } finally {
+      if (dots) dots.classList.add("hidden");
+    }
+  };
+}
+
+const _origRenderDestSectionsV3 = typeof renderDestinationSections === "function" ? renderDestinationSections : null;
+if (_origRenderDestSectionsV3) {
+  renderDestinationSections = function(city, data) {
+    _origRenderDestSectionsV3.call(this, city, data || {});
+    if (data && Array.isArray(data.attractions5) && data.attractions5.length) {
+      ntRenderFiveAttractionsGrid(data.attractions5);
+    }
+  };
 }
