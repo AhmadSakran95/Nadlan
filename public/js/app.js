@@ -3636,19 +3636,19 @@ function ntEnsureCustomerLayoutEnhancements(city, booking) {
 
   ntHideLegacyFloatingChatElements();
 
-  // 3. شريط سفلي مثبت بأيقونات فقط وأحجام متساوية مع الشات بارز قليلاً للأعلى في المنتصف
+  // 3. شريط سفلي مثبت بأسلوب واتساب: انتقال سلس وأيقونة شات عصرية بارزة للأعلى في المنتصف
   let bottomBar = document.getElementById("nt-v3-whatsapp-bottom-bar");
   if (!bottomBar) {
     bottomBar = document.createElement("nav");
     bottomBar.id = "nt-v3-whatsapp-bottom-bar";
     bottomBar.setAttribute("aria-label", "أقسام الرحلة السريعة");
-    bottomBar.className = "fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-6px_24px_rgba(15,23,42,0.08)] px-3 py-2";
+    bottomBar.className = "fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 shadow-[0_-8px_28px_rgba(15,23,42,0.10)] px-3 py-2";
     bottomBar.innerHTML = `
-      <div class="max-w-3xl mx-auto grid grid-cols-5 items-center justify-items-center gap-2">
-        <button id="nt-v3-tab-trip" type="button" onclick="ntSelectBottomSection('trip')" aria-label="الرحلة" title="الرحلة" class="nt-v3-nav-btn w-12 h-12 rounded-2xl flex items-center justify-center text-xl leading-none transition cursor-pointer bg-brand-700 text-white shadow-2xs">
+      <div class="max-w-3xl mx-auto grid grid-cols-5 items-center justify-items-center gap-2 relative">
+        <button id="nt-v3-tab-trip" type="button" onclick="ntSelectBottomSection('trip')" aria-label="الرحلة" title="الرحلة" class="nt-v3-nav-btn w-12 h-12 rounded-full flex items-center justify-center text-xl leading-none transition-all duration-200 ease-out active:scale-90 cursor-pointer bg-brand-700 text-white shadow-sm">
           <span>✈️</span>
         </button>
-        <button id="nt-v3-tab-weather" type="button" onclick="ntSelectBottomSection('weather')" aria-label="الطقس" title="الطقس" class="nt-v3-nav-btn w-12 h-12 rounded-2xl flex items-center justify-center text-xl leading-none transition cursor-pointer text-slate-700 hover:bg-slate-100">
+        <button id="nt-v3-tab-weather" type="button" onclick="ntSelectBottomSection('weather')" aria-label="الطقس" title="الطقس" class="nt-v3-nav-btn w-12 h-12 rounded-full flex items-center justify-center text-xl leading-none transition-all duration-200 ease-out active:scale-90 cursor-pointer text-slate-700 hover:bg-slate-100">
           <span>🌤️</span>
         </button>
         <button
@@ -3657,20 +3657,24 @@ function ntEnsureCustomerLayoutEnhancements(city, booking) {
           onclick="ntFocusAssistantChat()"
           aria-label="شات الذكاء الاصطناعي"
           title="شات الذكاء الاصطناعي"
-          class="w-13 h-13 -mt-3.5 rounded-full bg-gradient-to-br from-brand-700 via-brand-800 to-slate-950 text-amber-300 border-2 border-amber-400 shadow-lg hover:scale-105 active:scale-95 transition flex items-center justify-center text-2xl leading-none cursor-pointer"
+          class="w-14 h-14 -mt-6 rounded-full bg-gradient-to-tr from-brand-800 via-brand-700 to-sky-600 text-white border-[3px] border-white ring-2 ring-amber-400 shadow-[0_10px_24px_rgba(15,23,42,0.28)] hover:-translate-y-0.5 hover:scale-105 active:scale-95 transition-all duration-200 ease-out flex items-center justify-center cursor-pointer"
         >
-          <span>🤖</span>
+          <svg viewBox="0 0 24 24" class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" fill="rgba(255,255,255,0.14)"/>
+            <path d="M12 8v4" stroke="#fde047" stroke-width="2.3"/>
+            <circle cx="12" cy="15.5" r="1.1" fill="#fde047" stroke="none"/>
+          </svg>
         </button>
-        <button id="nt-v3-tab-explore" type="button" onclick="ntSelectBottomSection('explore')" aria-label="المناطق والمطاعم" title="المناطق والمطاعم" class="nt-v3-nav-btn w-12 h-12 rounded-2xl flex items-center justify-center text-xl leading-none transition cursor-pointer text-slate-700 hover:bg-slate-100">
+        <button id="nt-v3-tab-explore" type="button" onclick="ntSelectBottomSection('explore')" aria-label="المناطق والمطاعم" title="المناطق والمطاعم" class="nt-v3-nav-btn w-12 h-12 rounded-full flex items-center justify-center text-xl leading-none transition-all duration-200 ease-out active:scale-90 cursor-pointer text-slate-700 hover:bg-slate-100">
           <span>📍</span>
         </button>
-        <button id="nt-v3-tab-budget" type="button" onclick="ntSelectBottomSection('budget')" aria-label="العملات والمصروف" title="العملات والمصروف" class="nt-v3-nav-btn w-12 h-12 rounded-2xl flex items-center justify-center text-xl leading-none transition cursor-pointer text-slate-700 hover:bg-slate-100">
+        <button id="nt-v3-tab-budget" type="button" onclick="ntSelectBottomSection('budget')" aria-label="العملات والمصروف" title="العملات والمصروف" class="nt-v3-nav-btn w-12 h-12 rounded-full flex items-center justify-center text-xl leading-none transition-all duration-200 ease-out active:scale-90 cursor-pointer text-slate-700 hover:bg-slate-100">
           <span>💱</span>
         </button>
       </div>
     `;
     document.body.appendChild(bottomBar);
-    document.body.style.paddingBottom = "82px";
+    document.body.style.paddingBottom = "84px";
   }
 
   ntNormalizeChatBoxLayout();
@@ -3690,15 +3694,19 @@ function ntUpdateBottomBarActiveState(tabKey) {
     const btn = document.getElementById(id);
     if (!btn) return;
     if (k === tabKey) {
-      btn.className = "nt-v3-nav-btn w-12 h-12 rounded-2xl flex items-center justify-center text-xl leading-none transition cursor-pointer bg-brand-700 text-white shadow-2xs";
+      btn.className = "nt-v3-nav-btn w-12 h-12 rounded-full flex items-center justify-center text-xl leading-none transition-all duration-200 ease-out scale-105 cursor-pointer bg-brand-700 text-white shadow-md ring-2 ring-brand-200";
     } else {
-      btn.className = "nt-v3-nav-btn w-12 h-12 rounded-2xl flex items-center justify-center text-xl leading-none transition cursor-pointer text-slate-700 hover:bg-slate-100";
+      btn.className = "nt-v3-nav-btn w-12 h-12 rounded-full flex items-center justify-center text-xl leading-none transition-all duration-200 ease-out active:scale-90 cursor-pointer text-slate-600 hover:bg-slate-100";
     }
   });
 }
 
+let ntSmoothScrollLockUntil = 0;
+
 function ntSelectBottomSection(tabKey) {
   ntUpdateBottomBarActiveState(tabKey);
+  ntSmoothScrollLockUntil = Date.now() + 750;
+
   let targetEl = null;
   if (tabKey === "trip") {
     targetEl = document.getElementById("customer-stages-list");
@@ -3707,17 +3715,45 @@ function ntSelectBottomSection(tabKey) {
   } else if (tabKey === "explore") {
     targetEl = document.getElementById("attractions-4-grid")?.closest("section, div.rounded-3xl, div.bg-white") || document.getElementById("attractions-4-grid");
   } else if (tabKey === "budget") {
-    targetEl = document.getElementById("currency-converter-card") || document.getElementById("nt-v3-expense-estimator") || document.getElementById("currency-result-text")?.closest("div.rounded-3xl, div.bg-white");
+    targetEl = document.getElementById("nt-quick-tools-container") || document.getElementById("currency-converter-card") || document.getElementById("currency-result-text")?.closest("div.rounded-3xl, div.bg-white");
   }
 
   if (targetEl) {
-    const y = targetEl.getBoundingClientRect().top + window.scrollY - 76;
+    const y = targetEl.getBoundingClientRect().top + window.scrollY - 68;
     window.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+    targetEl.style.transition = "box-shadow 0.35s ease";
+    targetEl.style.boxShadow = "0 0 0 3px rgba(2, 132, 199, 0.25)";
+    setTimeout(() => {
+      targetEl.style.boxShadow = "";
+    }, 650);
   }
 }
 
+window.addEventListener("scroll", () => {
+  ntHideLegacyFloatingChatElements();
+  if (Date.now() < ntSmoothScrollLockUntil) return;
+
+  const sections = [
+    { key: "budget", el: document.getElementById("nt-quick-tools-container") || document.getElementById("currency-converter-card") },
+    { key: "explore", el: document.getElementById("attractions-4-grid")?.closest("section, div.rounded-3xl, div.bg-white") },
+    { key: "weather", el: document.getElementById("weather-5days-grid")?.closest("section, div.rounded-3xl, div.bg-white") },
+    { key: "trip", el: document.getElementById("customer-stages-list") }
+  ].filter((s) => s.el);
+
+  const probeY = window.scrollY + window.innerHeight * 0.42;
+  for (const s of sections) {
+    const top = s.el.getBoundingClientRect().top + window.scrollY;
+    if (probeY >= top) {
+      if (NT_V3_STATE.activeTab !== s.key) {
+        ntUpdateBottomBarActiveState(s.key);
+      }
+      break;
+    }
+  }
+}, { passive: true });
+
 function ntHideLegacyFloatingChatElements() {
-  // إخفاء أي فقاعة أو زر قديم عائم للشات (مثل بطاقة "عندك سؤال؟ / تحدث مع المساعد الذكي" أو الأيقونات القديمة العائمة)
+  // إخفاء أي زر أو كبسة أو فقاعة قديمة للشات خارج الشريط السفلي
   const selectors = [
     "#ai-chat-fab",
     "#ai-chat-launcher",
@@ -3729,32 +3765,43 @@ function ntHideLegacyFloatingChatElements() {
   selectors.forEach((sel) => {
     document.querySelectorAll(sel).forEach((el) => {
       if (!el.closest("#nt-v3-whatsapp-bottom-bar")) {
-        el.style.display = "none";
         el.remove();
       }
     });
   });
 
-  // إخفاء أي بطاقة عائمة تحتوي على نص "عندك سؤال؟" أو "تحدث مع المساعد الذكي" خارج الشريط السفلي
-  document.querySelectorAll("div, section, aside").forEach((el) => {
+  // إزالة أي أزرار/كبسات عائمة صغيرة (مثل الزر الأصفر أسفل يسار الشاشة) خارج الشريط السفلي
+  document.querySelectorAll("button, a, div").forEach((el) => {
     if (
+      el.id === "nt-v3-whatsapp-bottom-bar" ||
+      el.closest("#nt-v3-whatsapp-bottom-bar") ||
       el.id === "ai-chat-panel" ||
       el.id === "ai-chat-modal" ||
-      el.id === "nt-v3-whatsapp-bottom-bar" ||
       el.closest("#ai-chat-panel") ||
-      el.closest("#ai-chat-modal") ||
-      el.closest("#nt-v3-whatsapp-bottom-bar")
+      el.closest("#ai-chat-modal")
     ) {
       return;
     }
+
     const txt = (el.textContent || "").trim();
+    const cls = (el.className || "").toString();
+    const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+    const isFixedOrAbs =
+      (style && (style.position === "fixed" || style.position === "absolute")) ||
+      /fixed|sticky|z-30|z-40|z-50/.test(cls);
+
     const hasCtaText = txt.includes("عندك سؤال") || txt.includes("تحدث مع المساعد الذكي");
-    const isSmallOrFloating =
-      txt.length > 0 &&
-      txt.length < 240 &&
-      (el.className || "").toString().match(/fixed|sticky|shadow|z-30|z-40|z-50/);
-    if (hasCtaText && isSmallOrFloating) {
-      el.style.display = "none";
+    if (hasCtaText && txt.length < 260) {
+      el.style.setProperty("display", "none", "important");
+      el.dataset.ntHidden = "1";
+    }
+
+    // كبسة صغيرة عائمة في أسفل الشاشة (مثل الكبسـة الصفراء)
+    const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    const isSmallBubble = rect && rect.width > 0 && rect.width <= 90 && rect.height > 0 && rect.height <= 90;
+    const isNearBottom = rect && rect.bottom >= (window.innerHeight - 140);
+    if (isFixedOrAbs && isSmallBubble && isNearBottom) {
+      el.style.setProperty("display", "none", "important");
     }
   });
 }
@@ -3771,26 +3818,15 @@ function ntNormalizeChatBoxLayout() {
 
   if (!chatBox) return;
 
-  // جعل نافذة الشات تبدأ من الأعلى بشكل مرتب ولا تبدأ من منتصف الصفحة مع فراغ كبير أسفل الإدخال
-  chatBox.style.maxWidth = "min(560px, 94vw)";
-  chatBox.style.width = "100%";
-  chatBox.style.display = "flex";
-  chatBox.style.flexDirection = "column";
-  chatBox.style.justifyContent = "flex-start";
-  chatBox.style.overflow = "hidden";
-
-  if (chatMessages) {
-    chatMessages.style.flex = "0 1 auto";
-    chatMessages.style.minHeight = "120px";
-    chatMessages.style.maxHeight = "260px";
-    chatMessages.style.overflowY = "auto";
-    chatMessages.scrollTop = chatMessages.scrollHeight;
+  // الحفاظ على الانسيابية الطبيعية دون تعليق أو إجبار display على عنصر مخفي
+  if (!chatBox.classList.contains("hidden")) {
+    chatBox.style.maxWidth = "min(580px, 94vw)";
+    chatBox.style.width = "100%";
   }
 
-  const chatForm = chatInput?.closest("form");
-  if (chatForm) {
-    chatForm.style.marginTop = "0";
-    chatForm.style.flexShrink = "0";
+  if (chatMessages) {
+    chatMessages.style.maxHeight = "240px";
+    chatMessages.style.overflowY = "auto";
   }
 }
 
