@@ -3697,10 +3697,15 @@ function ntEnsureCustomerLayoutEnhancements(city, booking) {
           title="شات الذكاء الاصطناعي"
           class="w-14 h-14 -mt-6 rounded-full bg-gradient-to-tr from-brand-800 via-brand-700 to-sky-600 text-white border-[3px] border-white ring-2 ring-amber-400 shadow-[0_10px_24px_rgba(15,23,42,0.28)] hover:-translate-y-0.5 hover:scale-105 active:scale-95 transition-all duration-200 ease-out flex items-center justify-center cursor-pointer"
         >
-          <svg viewBox="0 0 24 24" class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" fill="rgba(255,255,255,0.14)"/>
-            <path d="M12 8v4" stroke="#fde047" stroke-width="2.3"/>
-            <circle cx="12" cy="15.5" r="1.1" fill="#fde047" stroke="none"/>
+          <svg viewBox="0 0 24 24" class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="2.5" x2="12" y2="6" stroke="#fde047" stroke-width="2.2"/>
+            <circle cx="12" cy="2" r="1.3" fill="#fde047" stroke="none"/>
+            <rect x="4" y="6" width="16" height="13" rx="4" fill="rgba(255,255,255,0.16)"/>
+            <line x1="1.8" y1="11" x2="4" y2="11" stroke="#fde047" stroke-width="2.2"/>
+            <line x1="20" y1="11" x2="22.2" y2="11" stroke="#fde047" stroke-width="2.2"/>
+            <circle cx="9.2" cy="12" r="1.4" fill="#fde047" stroke="none"/>
+            <circle cx="14.8" cy="12" r="1.4" fill="#fde047" stroke="none"/>
+            <path d="M8.8 16h6.4" stroke="#ffffff" stroke-width="2"/>
           </svg>
         </button>
         <button id="nt-v3-tab-explore" type="button" onclick="ntSelectBottomSection('explore')" aria-label="المناطق والمطاعم" title="المناطق والمطاعم" class="nt-v3-nav-btn w-12 h-12 rounded-full flex items-center justify-center text-xl leading-none transition-all duration-200 ease-out active:scale-90 cursor-pointer text-slate-700 hover:bg-slate-100">
