@@ -1333,17 +1333,59 @@ async function deleteBooking(bookingId) {
   }
 }
 
+function ntBuildDirectBookingLink(b) {
+  const origin = window.location && window.location.origin && window.location.origin !== "null"
+    ? window.location.origin
+    : "";
+  const pathname = window.location && window.location.pathname ? window.location.pathname : "/";
+  const baseUrl = `${origin}${pathname}`;
+  const params = new URLSearchParams();
+  if (b && b.pnr) params.set("pnr", String(b.pnr).trim().toUpperCase());
+  if (b && b.lastName) params.set("lastName", String(b.lastName).trim());
+  const qs = params.toString();
+  return qs ? `${baseUrl}?${qs}` : baseUrl;
+}
+
+function ntConsumeDirectBookingLinkFromUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search || "");
+    const pnrParam = (params.get("pnr") || "").trim().toUpperCase();
+    const lastParam = (params.get("lastName") || "").trim();
+    if (!pnrParam && !lastParam) return false;
+
+    const pnrInput = document.getElementById("login-pnr");
+    const lastInput = document.getElementById("login-last-name");
+    if (pnrInput && pnrParam) pnrInput.value = pnrParam;
+    if (lastInput && lastParam) lastInput.value = lastParam;
+
+    if (pnrParam && lastParam && Array.isArray(bookings) && bookings.length > 0) {
+      const found = bookings.find(
+        (item) =>
+          String(item.pnr || "").trim().toUpperCase() === pnrParam &&
+          String(item.lastName || "").trim().toLowerCase() === lastParam.toLowerCase()
+      );
+      if (found && typeof openBookingInCustomerPortal === "function") {
+        openBookingInCustomerPortal(found.id);
+        return true;
+      }
+    }
+  } catch (_) {}
+  return false;
+}
+
 function renderGeneratedMessage(b) {
   const box = document.getElementById("generated-message-box");
   const pre = document.getElementById("generated-message-text");
   if (!box || !pre) return;
 
+  const directLink = ntBuildDirectBookingLink(b);
   const lines = [
     `مرحباً ${b.firstName} ${b.lastName}، أهلاً بك في ندلان تورز (Nadlantours) ✈️`,
     `تم تأكيد حجز رحلتك إلى: ${b.destination}`,
     `رمز الدخول / PNR: ${b.pnr}`,
     `اسم العائلة للدخول: ${b.lastName}`,
     `عدد المسافرين: ${(b.passengers || []).length}`,
+    `رابط الدخول المباشر لحجزك: ${directLink}`,
     ...(b.notes ? [`ملاحظات: ${b.notes}`] : [])
   ];
 
@@ -3332,6 +3374,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   renderBookingsList();
   renderQuickDemoBookings();
   switchPortal("customer");
+  ntConsumeDirectBookingLinkFromUrl();
 });
 
 // =======================================================================
