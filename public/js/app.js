@@ -1321,29 +1321,103 @@ function resetAdminForm() {
   document.getElementById("btn-cancel-edit").classList.add("hidden");
 }
 
+let ntPendingDeleteBookingId = null;
+
+function ntEnsureDeletePopModal() {
+  let modal = document.getElementById("nt-delete-confirm-modal");
+  if (modal) return modal;
+
+  modal = document.createElement("div");
+  modal.id = "nt-delete-confirm-modal";
+  modal.setAttribute("dir", "rtl");
+  modal.className = "fixed inset-0 z-50 hidden items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4";
+  modal.innerHTML = `
+    <div id="nt-delete-modal-card" class="w-full max-w-sm rounded-3xl bg-white border border-slate-200 shadow-2xl p-6 text-center space-y-4 transform transition-all duration-200 scale-95 opacity-0">
+      <div class="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 mx-auto flex items-center justify-center text-2xl font-black">🗑️</div>
+      <div class="space-y-1">
+        <h3 class="text-lg font-black text-slate-900">مسح</h3>
+        <p id="nt-delete-target-label" class="text-xs font-bold text-slate-500">هل تريد مسح هذا الحجز؟</p>
+      </div>
+      <div class="grid grid-cols-2 gap-2.5 pt-1">
+        <button
+          id="nt-delete-yes-btn"
+          type="button"
+          onclick="ntConfirmDeleteBooking()"
+          class="px-4 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-black shadow-sm transition active:scale-95 cursor-pointer"
+        >
+          نعم
+        </button>
+        <button
+          id="nt-delete-no-btn"
+          type="button"
+          onclick="ntCloseDeletePopModal(true)"
+          class="px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-black transition active:scale-95 cursor-pointer"
+        >
+          لا
+        </button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  return modal;
+}
+
+function ntCloseDeletePopModal(showCancelToast = false) {
+  ntPendingDeleteBookingId = null;
+  const modal = document.getElementById("nt-delete-confirm-modal");
+  const card = document.getElementById("nt-delete-modal-card");
+  if (card) {
+    card.classList.remove("scale-100", "opacity-100");
+    card.classList.add("scale-95", "opacity-0");
+  }
+  if (modal) {
+    setTimeout(() => {
+      modal.classList.add("hidden");
+      modal.classList.remove("flex");
+    }, 140);
+  }
+  if (showCancelToast) {
+    showToast("تم إلغاء المسح");
+  }
+}
+
+async function ntConfirmDeleteBooking() {
+  const bookingId = ntPendingDeleteBookingId;
+  ntCloseDeletePopModal(false);
+  if (!bookingId) return;
+
+  try {
+    await apiRequest(`/api/bookings/${encodeURIComponent(bookingId)}`, { method: "DELETE" });
+    bookings = bookings.filter((b) => b.id !== bookingId);
+    renderBookingsList();
+    showToast("تم المسح بنجاح");
+  } catch (err) {
+    console.error("Booking delete failed:", err);
+    showToast(err.message || "تعذر المسح من قاعدة البيانات");
+  }
+}
+
 async function deleteBooking(bookingId) {
   const target = bookings.find((b) => b.id === bookingId);
   const label = target
     ? `${target.firstName || ""} ${target.lastName || ""} (${target.pnr || bookingId})`.trim()
     : `الحجز (${bookingId})`;
 
-  const confirmed = window.confirm(
-    `تحذير: هل أنت موافق على مسح ${label} نهائياً من قاعدة البيانات؟\nاضغط "نعم / موافق" للتأكيد أو "إلغاء" للتراجع.`
-  );
-  if (!confirmed) {
-    showToast("تم إلغاء عملية المسح");
-    return;
+  ntPendingDeleteBookingId = bookingId;
+  const modal = ntEnsureDeletePopModal();
+  const card = document.getElementById("nt-delete-modal-card");
+  const labelEl = document.getElementById("nt-delete-target-label");
+  if (labelEl) {
+    labelEl.textContent = label;
   }
-
-  try {
-    await apiRequest(`/api/bookings/${encodeURIComponent(bookingId)}`, { method: "DELETE" });
-    bookings = bookings.filter((b) => b.id !== bookingId);
-    renderBookingsList();
-    showToast("تم حذف الحجز من قاعدة البيانات");
-  } catch (err) {
-    console.error("Booking delete failed:", err);
-    showToast(err.message || "تعذر حذف الحجز من قاعدة البيانات");
-  }
+  modal.classList.remove("hidden");
+  modal.classList.add("flex");
+  requestAnimationFrame(() => {
+    if (card) {
+      card.classList.remove("scale-95", "opacity-0");
+      card.classList.add("scale-100", "opacity-100");
+    }
+  });
 }
 
 function ntBuildDirectBookingLink(b) {
@@ -3745,13 +3819,19 @@ function ntEnsureCustomerLayoutEnhancements(city, booking) {
         <button id="nt-v3-tab-weather" type="button" onclick="ntSelectBottomSection('weather')" aria-label="الطقس" title="الطقس" class="nt-v3-nav-btn w-12 h-12 rounded-full flex items-center justify-center text-xl leading-none transition-all duration-200 ease-out active:scale-90 cursor-pointer text-slate-700 hover:bg-slate-100">
           <span>🌤️</span>
         </button>
+        <div id="nt-chat-nudge-pill" class="pointer-events-none select-none absolute -top-14 left-1/2 -translate-x-1/2 z-50 transition-all duration-500 ease-out opacity-100 translate-y-0">
+          <div class="relative whitespace-nowrap px-3 py-1.5 rounded-2xl bg-slate-900/95 text-white text-[11px] font-bold shadow-lg border border-white/15 backdrop-blur-xs">
+            كيف يمكنني مساعدتك؟ ✨
+            <span class="block w-2.5 h-2.5 bg-slate-900/95 border-b border-r border-white/15 rotate-45 mx-auto -mb-2.5 mt-0.5"></span>
+          </div>
+        </div>
         <button
           id="nt-v3-bar-chat-btn"
           type="button"
-          onclick="ntFocusAssistantChat()"
+          onclick="ntDismissChatNudge(); ntFocusAssistantChat();"
           aria-label="شات الذكاء الاصطناعي"
           title="شات الذكاء الاصطناعي"
-          class="w-14 h-14 -mt-6 rounded-full bg-gradient-to-tr from-brand-800 via-brand-700 to-sky-600 text-white border-[3px] border-white ring-2 ring-amber-400 shadow-[0_10px_24px_rgba(15,23,42,0.28)] hover:-translate-y-0.5 hover:scale-105 active:scale-95 transition-all duration-200 ease-out flex items-center justify-center cursor-pointer"
+          class="relative w-14 h-14 -mt-6 rounded-full bg-gradient-to-tr from-brand-800 via-brand-700 to-sky-600 text-white border-[3px] border-white ring-2 ring-amber-400 shadow-[0_10px_24px_rgba(15,23,42,0.28)] hover:-translate-y-0.5 hover:scale-105 active:scale-95 transition-all duration-200 ease-out flex items-center justify-center cursor-pointer"
         >
           <svg viewBox="0 0 24 24" class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <line x1="12" y1="2.5" x2="12" y2="6" stroke="#fde047" stroke-width="2.2"/>
@@ -4152,3 +4232,283 @@ if (_origRenderDestSectionsV3) {
     }
   };
 }
+
+
+let ntChatNudgeTimer = null;
+
+function ntDismissChatNudge() {
+  const pill = document.getElementById("nt-chat-nudge-pill");
+  if (!pill) return;
+  pill.classList.remove("opacity-100", "translate-y-0");
+  pill.classList.add("opacity-0", "translate-y-1.5");
+  if (ntChatNudgeTimer) {
+    clearTimeout(ntChatNudgeTimer);
+    ntChatNudgeTimer = null;
+  }
+}
+
+function ntScheduleChatNudge() {
+  const pill = document.getElementById("nt-chat-nudge-pill");
+  if (!pill) return;
+  if (ntChatNudgeTimer) clearTimeout(ntChatNudgeTimer);
+  pill.classList.remove("opacity-0", "translate-y-1.5");
+  pill.classList.add("opacity-100", "translate-y-0");
+  ntChatNudgeTimer = setTimeout(() => {
+    ntDismissChatNudge();
+  }, 5000);
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  setTimeout(() => {
+    ntScheduleChatNudge();
+  }, 900);
+});
+
+
+// =======================================================================
+// ثيمان فقط: (1) كحلي مع أبيض وذهبي  |  (2) لاكشري
+// وإخفاء الشريط السفلي داخل قسم الإدارة
+// =======================================================================
+const NT_THEMES = {
+  navy_gold: {
+    id: "navy_gold",
+    label: "كحلي وذهبي",
+    icon: "⚓",
+    styleId: "nt-theme-style-navy-gold",
+    css: `
+      body {
+        background-color: #f8fafc !important;
+        color: #0f172a !important;
+      }
+      #nt-v3-whatsapp-bottom-bar {
+        background: rgba(15, 23, 42, 0.96) !important;
+        border-top-color: rgba(251, 191, 36, 0.45) !important;
+      }
+      .nt-v3-nav-btn {
+        color: #f8fafc !important;
+      }
+      .nt-v3-nav-btn:hover {
+        background: rgba(255, 255, 255, 0.12) !important;
+      }
+      .nt-v3-nav-btn.bg-brand-700 {
+        background: linear-gradient(135deg, #fbbf24, #d97706) !important;
+        color: #0f172a !important;
+        box-shadow: 0 6px 18px rgba(251, 191, 36, 0.35) !important;
+      }
+      #nt-v3-bar-chat-btn {
+        background: linear-gradient(135deg, #0f172a, #1e3a8a) !important;
+        color: #fde047 !important;
+        border-color: #ffffff !important;
+        box-shadow: 0 0 0 2px #f59e0b, 0 10px 24px rgba(15, 23, 42, 0.35) !important;
+      }
+      #nt-chat-nudge-pill > div {
+        background: #0f172a !important;
+        color: #fde047 !important;
+        border-color: rgba(251, 191, 36, 0.5) !important;
+      }
+      #nt-chat-nudge-pill > div > span {
+        background: #0f172a !important;
+        border-color: rgba(251, 191, 36, 0.5) !important;
+      }
+      #customer-dashboard .bg-white.rounded-3xl,
+      #customer-dashboard .bg-white.rounded-2xl {
+        background-color: #ffffff !important;
+        border-color: rgba(30, 58, 138, 0.16) !important;
+      }
+      #customer-dashboard .bg-brand-700 {
+        background-color: #1e3a8a !important;
+      }
+      #customer-dashboard .text-brand-800,
+      #customer-dashboard .text-brand-900 {
+        color: #1e3a8a !important;
+      }
+    `
+  },
+  luxury: {
+    id: "luxury",
+    label: "لاكشري",
+    icon: "👑",
+    styleId: "nt-theme-style-luxury",
+    css: `
+      body {
+        background: radial-gradient(circle at top, #1c1917 0%, #0c0a09 65%) !important;
+        color: #fafaf9 !important;
+      }
+      #customer-dashboard .bg-white,
+      #customer-dashboard .bg-slate-50,
+      #customer-dashboard .bg-slate-50\/70,
+      #customer-dashboard .bg-sky-50\/70,
+      #customer-dashboard .bg-indigo-50\/60 {
+        background-color: rgba(28, 25, 23, 0.92) !important;
+        color: #fafaf9 !important;
+        border-color: rgba(212, 175, 55, 0.28) !important;
+      }
+      #customer-dashboard h1,
+      #customer-dashboard h2,
+      #customer-dashboard h3,
+      #customer-dashboard h4,
+      #customer-dashboard .text-slate-900,
+      #customer-dashboard .text-slate-950,
+      #customer-dashboard .text-slate-800 {
+        color: #fafaf9 !important;
+      }
+      #customer-dashboard .text-slate-600,
+      #customer-dashboard .text-slate-500,
+      #customer-dashboard .text-slate-700 {
+        color: #d6d3d1 !important;
+      }
+      #customer-dashboard .text-brand-800,
+      #customer-dashboard .text-brand-900,
+      #customer-dashboard .text-sky-900,
+      #customer-dashboard .text-indigo-900 {
+        color: #f3d27a !important;
+      }
+      #customer-dashboard .bg-brand-700,
+      #customer-dashboard .bg-brand-800 {
+        background: linear-gradient(135deg, #d4af37, #a16207) !important;
+        color: #0c0a09 !important;
+      }
+      #nt-v3-whatsapp-bottom-bar {
+        background: rgba(12, 10, 9, 0.95) !important;
+        border-top-color: rgba(212, 175, 55, 0.4) !important;
+      }
+      .nt-v3-nav-btn {
+        color: #e7e5e4 !important;
+      }
+      .nt-v3-nav-btn:hover {
+        background: rgba(212, 175, 55, 0.14) !important;
+      }
+      .nt-v3-nav-btn.bg-brand-700 {
+        background: linear-gradient(135deg, #f3d27a, #c59b27) !important;
+        color: #0c0a09 !important;
+        box-shadow: 0 6px 20px rgba(212, 175, 55, 0.35) !important;
+      }
+      #nt-v3-bar-chat-btn {
+        background: linear-gradient(135deg, #292524, #0c0a09) !important;
+        color: #f3d27a !important;
+        border-color: #f3d27a !important;
+        box-shadow: 0 0 0 2px #d4af37, 0 10px 24px rgba(0, 0, 0, 0.5) !important;
+      }
+      #nt-floating-chat-popup {
+        background-color: #141210 !important;
+        color: #fafaf9 !important;
+        border-color: rgba(212, 175, 55, 0.4) !important;
+      }
+      #nt-popup-chat-body {
+        background-color: #1c1917 !important;
+      }
+      #nt-floating-chat-popup .bg-white {
+        background-color: #292524 !important;
+        color: #fafaf9 !important;
+        border-color: rgba(212, 175, 55, 0.25) !important;
+      }
+      #nt-floating-chat-popup .text-slate-800,
+      #nt-floating-chat-popup .text-slate-950 {
+        color: #fafaf9 !important;
+      }
+    `
+  }
+};
+
+let ntCurrentThemeId = "navy_gold";
+
+function ntApplyTheme(themeId, silent = false) {
+  const chosen = NT_THEMES[themeId] ? NT_THEMES[themeId] : NT_THEMES.navy_gold;
+  ntCurrentThemeId = chosen.id;
+
+  Object.values(NT_THEMES).forEach((t) => {
+    const existing = document.getElementById(t.styleId);
+    if (existing) existing.remove();
+  });
+
+  const styleEl = document.createElement("style");
+  styleEl.id = chosen.styleId;
+  styleEl.textContent = chosen.css;
+  document.head.appendChild(styleEl);
+
+  ntSyncThemeSwitcherButtons();
+  if (!silent) {
+    showToast(`تم تفعيل ثيم ${chosen.label}`);
+  }
+}
+
+function ntSyncThemeSwitcherButtons() {
+  Object.values(NT_THEMES).forEach((t) => {
+    const btn = document.getElementById(`nt-theme-btn-${t.id}`);
+    if (!btn) return;
+    if (t.id === ntCurrentThemeId) {
+      btn.className = "px-3 py-1.5 rounded-xl text-xs font-black bg-amber-400 text-slate-950 shadow-xs transition cursor-pointer inline-flex items-center gap-1";
+    } else {
+      btn.className = "px-3 py-1.5 rounded-xl text-xs font-extrabold bg-white/15 hover:bg-white/25 text-white border border-white/20 transition cursor-pointer inline-flex items-center gap-1";
+    }
+  });
+}
+
+function ntEnsureTwoThemeSwitcher() {
+  if (document.getElementById("nt-two-theme-switcher")) {
+    ntSyncThemeSwitcherButtons();
+    return;
+  }
+
+  const custBtn = document.getElementById("tab-customer-btn");
+  const parentRow = custBtn?.parentElement;
+  if (!parentRow) return;
+
+  const switcher = document.createElement("div");
+  switcher.id = "nt-two-theme-switcher";
+  switcher.className = "inline-flex items-center gap-1.5 bg-black/20 p-1 rounded-2xl border border-white/15";
+  switcher.innerHTML = Object.values(NT_THEMES)
+    .map(
+      (t) => `
+      <button
+        id="nt-theme-btn-${t.id}"
+        type="button"
+        onclick="ntApplyTheme('${t.id}')"
+        class="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-white/15 hover:bg-white/25 text-white border border-white/20 transition cursor-pointer inline-flex items-center gap-1"
+      >
+        <span>${t.icon}</span>
+        <span>${t.label}</span>
+      </button>
+    `
+    )
+    .join("");
+
+  parentRow.insertAdjacentElement("afterend", switcher);
+  ntSyncThemeSwitcherButtons();
+}
+
+function ntSyncBottomBarVisibilityForPortal() {
+  const adminSec = document.getElementById("admin-section");
+  const isAdminActive = adminSec && !adminSec.classList.contains("hidden");
+  const bottomBar = document.getElementById("nt-v3-whatsapp-bottom-bar");
+
+  if (isAdminActive) {
+    if (bottomBar) {
+      bottomBar.style.setProperty("display", "none", "important");
+    }
+    document.body.style.paddingBottom = "24px";
+  } else {
+    if (bottomBar) {
+      bottomBar.style.removeProperty("display");
+    }
+    document.body.style.paddingBottom = "84px";
+  }
+}
+
+const _origSwitchPortalThemeHook = typeof switchPortal === "function" ? switchPortal : null;
+if (_origSwitchPortalThemeHook) {
+  switchPortal = function(portal) {
+    _origSwitchPortalThemeHook.call(this, portal);
+    ntEnsureTwoThemeSwitcher();
+    ntSyncBottomBarVisibilityForPortal();
+  };
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  ntEnsureTwoThemeSwitcher();
+  ntApplyTheme("navy_gold", true);
+  setTimeout(() => {
+    ntEnsureTwoThemeSwitcher();
+    ntSyncBottomBarVisibilityForPortal();
+  }, 120);
+});
