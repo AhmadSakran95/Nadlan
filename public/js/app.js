@@ -3622,38 +3622,11 @@ function ntEnsureCustomerLayoutEnhancements(city, booking) {
     ntEnsureExpenseEstimatorCard(city, booking);
   }
 
-  // 2. زر الشات الدائري المرتب بين القسم الثاني (الطقس) والقسم الثالث (أبرز المناطق)
-  const weatherSection = document.getElementById("weather-5days-grid")?.closest("section, div.rounded-3xl, div.bg-white") || null;
-  const attractionsSection = document.getElementById("attractions-4-grid")?.closest("section, div.rounded-3xl, div.bg-white") || null;
-  let midChatWrap = document.getElementById("nt-v3-mid-chat-orb");
-  if (!midChatWrap) {
-    midChatWrap = document.createElement("div");
-    midChatWrap.id = "nt-v3-mid-chat-orb";
-    midChatWrap.className = "my-4 flex items-center justify-center gap-3";
-    midChatWrap.innerHTML = `
-      <div class="h-px flex-1 bg-slate-200"></div>
-      <button
-        type="button"
-        onclick="ntFocusAssistantChat()"
-        aria-label="مساعد ندلان تورز الذكي"
-        title="اسأل مساعد ندلان تورز الذكي"
-        class="w-14 h-14 rounded-full bg-gradient-to-br from-brand-700 via-brand-800 to-slate-950 text-amber-300 border-2 border-amber-400 shadow-lg hover:scale-105 active:scale-95 transition flex flex-col items-center justify-center cursor-pointer"
-      >
-        <span class="text-lg leading-none">💬</span>
-        <span class="text-[10px] font-black text-white mt-0.5">شات</span>
-      </button>
-      <div class="h-px flex-1 bg-slate-200"></div>
-    `;
-  }
-  if (weatherSection && weatherSection.parentNode) {
-    if (attractionsSection && attractionsSection.parentNode === weatherSection.parentNode) {
-      weatherSection.parentNode.insertBefore(midChatWrap, attractionsSection);
-    } else if (weatherSection.nextSibling) {
-      weatherSection.parentNode.insertBefore(midChatWrap, weatherSection.nextSibling);
-    }
-  }
+  // إزالة زر الشات الذي كان يظهر في منتصف الصفحة بين الطقس والمناطق
+  const oldMidChat = document.getElementById("nt-v3-mid-chat-orb");
+  if (oldMidChat) oldMidChat.remove();
 
-  // 3. شريط سفلي مثبت بنمط واتساب في عرض الجوال/الزبون مع 4 أقسام واضحة
+  // 3. شريط سفلي مثبت مع زر الشات الذكي في المنتصف بين الطقس والمناطق والمطاعم
   let bottomBar = document.getElementById("nt-v3-whatsapp-bottom-bar");
   if (!bottomBar) {
     bottomBar = document.createElement("nav");
@@ -3661,27 +3634,38 @@ function ntEnsureCustomerLayoutEnhancements(city, booking) {
     bottomBar.setAttribute("aria-label", "أقسام الرحلة السريعة");
     bottomBar.className = "fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-6px_24px_rgba(15,23,42,0.08)] px-2 py-1.5";
     bottomBar.innerHTML = `
-      <div class="max-w-3xl mx-auto grid grid-cols-4 gap-1 text-center">
-        <button id="nt-v3-tab-trip" type="button" onclick="ntSelectBottomSection('trip')" class="nt-v3-nav-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer bg-brand-700 text-white">
+      <div class="max-w-3xl mx-auto flex items-center justify-between gap-1 text-center">
+        <button id="nt-v3-tab-trip" type="button" onclick="ntSelectBottomSection('trip')" class="nt-v3-nav-btn flex-1 min-w-0 flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer bg-brand-700 text-white">
           <span class="text-base leading-none">✈️</span>
           <span class="mt-1 truncate">الرحلة</span>
         </button>
-        <button id="nt-v3-tab-weather" type="button" onclick="ntSelectBottomSection('weather')" class="nt-v3-nav-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer text-slate-700 hover:bg-slate-100">
+        <button id="nt-v3-tab-weather" type="button" onclick="ntSelectBottomSection('weather')" class="nt-v3-nav-btn flex-1 min-w-0 flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer text-slate-700 hover:bg-slate-100">
           <span class="text-base leading-none">🌤️</span>
           <span class="mt-1 truncate">الطقس</span>
         </button>
-        <button id="nt-v3-tab-explore" type="button" onclick="ntSelectBottomSection('explore')" class="nt-v3-nav-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer text-slate-700 hover:bg-slate-100">
+        <button
+          id="nt-v3-bar-chat-btn"
+          type="button"
+          onclick="ntFocusAssistantChat()"
+          aria-label="مساعد ندلان تورز الذكي"
+          title="فتح شات الذكاء الاصطناعي"
+          class="shrink-0 w-12 h-12 -mt-4 rounded-full bg-gradient-to-br from-brand-700 via-brand-800 to-slate-950 text-amber-300 border-2 border-amber-400 shadow-lg hover:scale-105 active:scale-95 transition flex flex-col items-center justify-center cursor-pointer"
+        >
+          <span class="text-base leading-none">🤖</span>
+          <span class="text-[9px] font-black text-white mt-0.5 leading-none">شات AI</span>
+        </button>
+        <button id="nt-v3-tab-explore" type="button" onclick="ntSelectBottomSection('explore')" class="nt-v3-nav-btn flex-1 min-w-0 flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer text-slate-700 hover:bg-slate-100">
           <span class="text-base leading-none">📍</span>
           <span class="mt-1 truncate">المناطق والمطاعم</span>
         </button>
-        <button id="nt-v3-tab-budget" type="button" onclick="ntSelectBottomSection('budget')" class="nt-v3-nav-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer text-slate-700 hover:bg-slate-100">
+        <button id="nt-v3-tab-budget" type="button" onclick="ntSelectBottomSection('budget')" class="nt-v3-nav-btn flex-1 min-w-0 flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer text-slate-700 hover:bg-slate-100">
           <span class="text-base leading-none">💱</span>
           <span class="mt-1 truncate">العملات والمصروف</span>
         </button>
       </div>
     `;
     document.body.appendChild(bottomBar);
-    document.body.style.paddingBottom = "76px";
+    document.body.style.paddingBottom = "82px";
   }
 
   ntUpdateBottomBarActiveState(NT_V3_STATE.activeTab);
@@ -3727,7 +3711,19 @@ function ntSelectBottomSection(tabKey) {
 
 function ntFocusAssistantChat() {
   const chatInput = document.getElementById("ai-chat-input");
-  const chatBox = chatInput?.closest("section, div.rounded-3xl, div.bg-white") || document.getElementById("ai-chat-messages")?.parentElement;
+  const chatBox =
+    document.getElementById("ai-chat-panel") ||
+    document.getElementById("ai-chat-modal") ||
+    chatInput?.closest("section, div.rounded-3xl, div.bg-white") ||
+    document.getElementById("ai-chat-messages")?.parentElement;
+
+  if (chatBox && chatBox.classList.contains("hidden")) {
+    chatBox.classList.remove("hidden");
+    if (chatBox.id && chatBox.id.includes("modal")) {
+      chatBox.classList.add("flex");
+    }
+  }
+
   if (chatBox) {
     const y = chatBox.getBoundingClientRect().top + window.scrollY - 76;
     window.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
