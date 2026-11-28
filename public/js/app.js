@@ -3324,6 +3324,8 @@ async function handleAiChatSubmit(event) {
 // تهيئة التطبيق عند التحميل (الصفحة الرئيسية: دخول الزبون بـ PNR واسم العائلة)
 // =======================================================================
 window.addEventListener("DOMContentLoaded", async () => {
+  ntHideLegacyFloatingChatElements();
+  ntNormalizeChatBoxLayout();
   renderStationsEditor();
   await loadBookings();
   renderBookingsList();
@@ -3632,7 +3634,9 @@ function ntEnsureCustomerLayoutEnhancements(city, booking) {
   const oldMidChat = document.getElementById("nt-v3-mid-chat-orb");
   if (oldMidChat) oldMidChat.remove();
 
-  // 3. شريط سفلي مثبت بأيقونات فقط وأحجام متساوية مع الشات في المنتصف
+  ntHideLegacyFloatingChatElements();
+
+  // 3. شريط سفلي مثبت بأيقونات فقط وأحجام متساوية مع الشات بارز قليلاً للأعلى في المنتصف
   let bottomBar = document.getElementById("nt-v3-whatsapp-bottom-bar");
   if (!bottomBar) {
     bottomBar = document.createElement("nav");
@@ -3653,7 +3657,7 @@ function ntEnsureCustomerLayoutEnhancements(city, booking) {
           onclick="ntFocusAssistantChat()"
           aria-label="شات الذكاء الاصطناعي"
           title="شات الذكاء الاصطناعي"
-          class="w-12 h-12 rounded-2xl bg-gradient-to-br from-brand-700 via-brand-800 to-slate-950 text-amber-300 border-2 border-amber-400 shadow-md hover:scale-105 active:scale-95 transition flex items-center justify-center text-xl leading-none cursor-pointer"
+          class="w-13 h-13 -mt-3.5 rounded-full bg-gradient-to-br from-brand-700 via-brand-800 to-slate-950 text-amber-300 border-2 border-amber-400 shadow-lg hover:scale-105 active:scale-95 transition flex items-center justify-center text-2xl leading-none cursor-pointer"
         >
           <span>🤖</span>
         </button>
@@ -3666,8 +3670,10 @@ function ntEnsureCustomerLayoutEnhancements(city, booking) {
       </div>
     `;
     document.body.appendChild(bottomBar);
-    document.body.style.paddingBottom = "76px";
+    document.body.style.paddingBottom = "82px";
   }
+
+  ntNormalizeChatBoxLayout();
 
   ntUpdateBottomBarActiveState(NT_V3_STATE.activeTab);
 }
@@ -3710,7 +3716,86 @@ function ntSelectBottomSection(tabKey) {
   }
 }
 
+function ntHideLegacyFloatingChatElements() {
+  // إخفاء أي فقاعة أو زر قديم عائم للشات (مثل بطاقة "عندك سؤال؟ / تحدث مع المساعد الذكي" أو الأيقونات القديمة العائمة)
+  const selectors = [
+    "#ai-chat-fab",
+    "#ai-chat-launcher",
+    "#ai-floating-chat-btn",
+    "#ai-chat-bubble-cta",
+    "[data-legacy-chat-fab]",
+    "[data-chat-launcher]"
+  ];
+  selectors.forEach((sel) => {
+    document.querySelectorAll(sel).forEach((el) => {
+      if (!el.closest("#nt-v3-whatsapp-bottom-bar")) {
+        el.style.display = "none";
+        el.remove();
+      }
+    });
+  });
+
+  // إخفاء أي بطاقة عائمة تحتوي على نص "عندك سؤال؟" أو "تحدث مع المساعد الذكي" خارج الشريط السفلي
+  document.querySelectorAll("div, section, aside").forEach((el) => {
+    if (
+      el.id === "ai-chat-panel" ||
+      el.id === "ai-chat-modal" ||
+      el.id === "nt-v3-whatsapp-bottom-bar" ||
+      el.closest("#ai-chat-panel") ||
+      el.closest("#ai-chat-modal") ||
+      el.closest("#nt-v3-whatsapp-bottom-bar")
+    ) {
+      return;
+    }
+    const txt = (el.textContent || "").trim();
+    const hasCtaText = txt.includes("عندك سؤال") || txt.includes("تحدث مع المساعد الذكي");
+    const isSmallOrFloating =
+      txt.length > 0 &&
+      txt.length < 240 &&
+      (el.className || "").toString().match(/fixed|sticky|shadow|z-30|z-40|z-50/);
+    if (hasCtaText && isSmallOrFloating) {
+      el.style.display = "none";
+    }
+  });
+}
+
+function ntNormalizeChatBoxLayout() {
+  ntHideLegacyFloatingChatElements();
+  const chatInput = document.getElementById("ai-chat-input");
+  const chatMessages = document.getElementById("ai-chat-messages");
+  const chatBox =
+    document.getElementById("ai-chat-panel") ||
+    document.getElementById("ai-chat-modal") ||
+    chatInput?.closest("section, div.rounded-3xl, div.bg-white") ||
+    chatMessages?.parentElement;
+
+  if (!chatBox) return;
+
+  // جعل نافذة الشات تبدأ من الأعلى بشكل مرتب ولا تبدأ من منتصف الصفحة مع فراغ كبير أسفل الإدخال
+  chatBox.style.maxWidth = "min(560px, 94vw)";
+  chatBox.style.width = "100%";
+  chatBox.style.display = "flex";
+  chatBox.style.flexDirection = "column";
+  chatBox.style.justifyContent = "flex-start";
+  chatBox.style.overflow = "hidden";
+
+  if (chatMessages) {
+    chatMessages.style.flex = "0 1 auto";
+    chatMessages.style.minHeight = "120px";
+    chatMessages.style.maxHeight = "260px";
+    chatMessages.style.overflowY = "auto";
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+  }
+
+  const chatForm = chatInput?.closest("form");
+  if (chatForm) {
+    chatForm.style.marginTop = "0";
+    chatForm.style.flexShrink = "0";
+  }
+}
+
 function ntFocusAssistantChat() {
+  ntNormalizeChatBoxLayout();
   const chatInput = document.getElementById("ai-chat-input");
   const chatMessages = document.getElementById("ai-chat-messages");
   const chatBox =
@@ -3726,9 +3811,7 @@ function ntFocusAssistantChat() {
     }
   }
 
-  if (chatMessages) {
-    chatMessages.scrollTop = chatMessages.scrollHeight;
-  }
+  ntNormalizeChatBoxLayout();
 
   if (chatBox) {
     const rect = chatBox.getBoundingClientRect();
@@ -3737,6 +3820,7 @@ function ntFocusAssistantChat() {
   }
 
   setTimeout(() => {
+    ntNormalizeChatBoxLayout();
     if (chatInput) {
       try {
         chatInput.focus({ preventScroll: true });
@@ -3747,7 +3831,7 @@ function ntFocusAssistantChat() {
     if (chatMessages) {
       chatMessages.scrollTop = chatMessages.scrollHeight;
     }
-  }, 320);
+  }, 300);
 }
 
 // تحديث دالة جلب معلومات الوجهة لتشمل 5 مناطق عبر نفس API المطاعم وبدون الاعتماد على Gemini للمناطق/المطاعم/الكهرباء
