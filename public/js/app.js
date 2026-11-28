@@ -3511,7 +3511,19 @@ function ntIsRestaurantPlace(item) {
 
 function ntGetPowerSpecByCity(city) {
   const t = String(city || "").toLowerCase();
-  if (/لندن|بريطانيا|المملكة المتحدة|london|uk|united kingdom/.test(t)) {
+
+  // الإمارات / دبي / أبوظبي / الشارقة / دول الخليج التي تعتمد Type G ثلاثي بريطاني
+  if (/دبي|أبوظبي|ابوظبي|الشارقة|عجمان|رأس الخيمة|الفجيرة|الإمارات|الامارات|dubai|abu dhabi|sharjah|ajman|uae|emirates|قطر|الدوحة|qatar|doha|البحرين|المنامة|bahrain|manama|عمان|عُمان|مسقط|oman|muscat|الكويت|kuwait/.test(t)) {
+    return {
+      voltage: "230V / 50Hz",
+      plugType: "Type G (ثلاثي بريطاني مع فيوز) — وأحياناً Type C/D في بعض الفنادق",
+      category: "UK",
+      notes: "في دبي والإمارات، القابس الرئيسي المعتمد هو الثلاثي البريطاني Type G (وليس الأوروبي فقط)، رغم أن بعض الفنادق توفر مقابس عالمية أو ثنائية. يُنصح بمحول Type G."
+    };
+  }
+
+  // المملكة المتحدة / لندن / أيرلندا / مالطا / قبرص / هونغ كونغ / سنغافورة
+  if (/لندن|بريطانيا|المملكة المتحدة|انجلترا|إنجلترا|اسكتلندا|ويلز|london|uk|united kingdom|england|scotland|wales|أيرلندا|ايرلندا|دبلن|ireland|dublin|مالطا|malta|قبرص|cyprus|سنغافورة|singapore|هونغ كونغ|hong kong/.test(t)) {
     return {
       voltage: "230V / 50Hz",
       plugType: "Type G (ثلاثي مستطيل مع فيوز داخلي)",
@@ -3519,15 +3531,22 @@ function ntGetPowerSpecByCity(city) {
       notes: "المقابس البريطانية تحتوي غالباً على مفتاح تشغيل وفيوز أمان داخل القابس؛ يُنصح بمحول Type G."
     };
   }
-  if (/نيويورك|لوس أنجلوس|أمريكا|الولايات المتحدة|new york|los angeles|usa|كندا|canada/.test(t)) {
+
+  // أمريكا / كندا / المكسيك / اليابان
+  if (/نيويورك|لوس أنجلوس|لوس انجلوس|ميامي|أورلاندو|سان فرانسيسكو|شيكاغو|أمريكا|امريكا|الولايات المتحدة|new york|los angeles|miami|orlando|usa|united states|كندا|تورونتو|فانكوفر|canada|toronto|vancouver|المكسيك|mexico|اليابان|طوكيو|japan|tokyo/.test(t)) {
+    const isJapan = /اليابان|طوكيو|japan|tokyo/.test(t);
     return {
-      voltage: "120V / 60Hz",
-      plugType: "Type A / B",
+      voltage: isJapan ? "100V / 50-60Hz" : "120V / 60Hz",
+      plugType: isJapan ? "Type A (ثنائي مسطح — بدون أرضي غالباً)" : "Type A / B (ثنائي مسطح / مع أرضي)",
       category: "US",
-      notes: "الجهد الكهربائي 120V بتردد 60Hz؛ تأكد من توافق شواحن الأجهزة الحساسة قبل التوصيل."
+      notes: isJapan
+        ? "الجهد الكهربائي في اليابان 100V والقابس Type A؛ تأكد من توافق شواحن الأجهزة."
+        : "الجهد الكهربائي 120V بتردد 60Hz؛ تأكد من توافق شواحن الأجهزة الحساسة قبل التوصيل."
     };
   }
-  if (/تايلاند|بانكوك|بوكيت|شيانغ|باتايا|thailand|bangkok|phuket|chiang|pattaya/.test(t)) {
+
+  // تايلاند / دول آسيوية متعددة المقابس
+  if (/تايلاند|بانكوك|بوكيت|شيانغ|باتايا|كرابي|thailand|bangkok|phuket|chiang|pattaya|krabi/.test(t)) {
     return {
       voltage: "220V / 50Hz",
       plugType: "Type A / B / C / O",
@@ -3535,6 +3554,8 @@ function ntGetPowerSpecByCity(city) {
       notes: "تتوفر مقابس ثنائية وثلاثية متنوعة في الفنادق، ومحول السفر الثنائي/العالمي يغطي معظم الاستخدامات."
     };
   }
+
+  // أوروبا ومعظم الدول التي تعتمد Type C / F (230V / 50Hz)
   return {
     voltage: "230V / 50Hz",
     plugType: "Type C / F (Schuko)",
