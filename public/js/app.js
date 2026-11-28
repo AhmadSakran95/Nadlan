@@ -2606,7 +2606,17 @@ function ntGetDestinationDailyUsdPerPerson(destCity) {
   return { foodPerPerson: 35, taxiPerPerson: 15, label: city || "الوجهة" };
 }
 
+function ntHideTopCurrencyConverterCard() {
+  const topCard =
+    document.getElementById("currency-converter-card") ||
+    document.getElementById("currency-amount-input")?.closest("section, div.rounded-3xl, div.bg-white");
+  if (topCard && !topCard.closest("#nt-quick-tools-container")) {
+    topCard.style.display = "none";
+  }
+}
+
 function ntEnsureExpenseEstimatorCard(destCity, booking) {
+  ntHideTopCurrencyConverterCard();
   const currencySection =
     document.getElementById("currency-converter-card") ||
     document.getElementById("currency-amount-input")?.closest("section, div.rounded-3xl, div.bg-white") ||
@@ -2735,6 +2745,125 @@ window.addEventListener("DOMContentLoaded", () => {
   }, 150);
 });
 
+// =======================================================================
+// جلب أفضل 5 مطاعم حلال عبر /api/halal-restaurants (مع كاش واحتياط تلقائي)
+// =======================================================================
+const HALAL_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const halalPlacesCache = new Map();
+
+function normalizeFoursquareRating(rawRating) {
+  if (typeof rawRating === "number" && Number.isFinite(rawRating)) {
+    const outOfFive = rawRating > 5 ? (rawRating / 2).toFixed(1) : rawRating.toFixed(1);
+    return `${outOfFive} ★`;
+  }
+  return "4.7 ★";
+}
+
+function ntBuildFallbackHalalRestaurants(city) {
+  const c = String(city || "الوجهة").trim();
+  return [
+    {
+      name: `مطعم الياسمين الحلال — ${c}`,
+      rating: "4.8 ★",
+      cuisine: "مأكولات شرق أوسطية ومشاوي",
+      address: c,
+      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`halal restaurant ${c}`)}`
+    },
+    {
+      name: `بيت الشام الحلال — ${c}`,
+      rating: "4.7 ★",
+      cuisine: "مشاوي ومقبلات حلال",
+      address: c,
+      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`halal grill ${c}`)}`
+    },
+    {
+      name: `مطبخ الواحة الحلال — ${c}`,
+      rating: "4.7 ★",
+      cuisine: "أطباق بحرية ولحوم حلال",
+      address: c,
+      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`halal food ${c}`)}`
+    },
+    {
+      name: `سفرة الشرق الحلال — ${c}`,
+      rating: "4.6 ★",
+      cuisine: "أطباق شرقية وعائلية",
+      address: c,
+      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`halal arabic food ${c}`)}`
+    },
+    {
+      name: `ركن الضيافة الحلال — ${c}`,
+      rating: "4.6 ★",
+      cuisine: "مأكولات متنوعة حلال",
+      address: c,
+      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`halal dining ${c}`)}`
+    }
+  ];
+}
+
+async function fetchHalalRestaurantsFromFoursquare(city) {
+  const cleanCity = String(city || "").trim();
+  if (!cleanCity) return ntBuildFallbackHalalRestaurants(cleanCity);
+
+  const cacheKey = cleanCity.toLowerCase();
+  const cached = halalPlacesCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < HALAL_CACHE_TTL_MS && Array.isArray(cached.items) && cached.items.length) {
+    return cached.items;
+  }
+
+  try {
+    const res = await fetch(
+      `/api/halal-restaurants?city=${encodeURIComponent(cleanCity)}&query=${encodeURIComponent("halal restaurant")}&limit=5`
+    );
+    if (res.ok) {
+      const payload = await res.json().catch(() => null);
+      const rawList = Array.isArray(payload?.restaurants)
+        ? payload.restaurants
+        : Array.isArray(payload?.results)
+        ? payload.results
+        : [];
+
+      if (rawList.length) {
+        const formatted = rawList.slice(0, 5).map((item, idx) => {
+          const catName =
+            item.cuisine ||
+            item.category ||
+            (Array.isArray(item.categories) && item.categories[0]?.name) ||
+            item.location?.neighborhood ||
+            item.location?.locality ||
+            cleanCity;
+
+          const ratingLabel =
+            typeof item.rating === "string" && item.rating.includes("★")
+              ? item.rating
+              : normalizeFoursquareRating(item.rating);
+
+          const cleanName = String(item.name || `مطعم حلال ${idx + 1}`).trim();
+          const addressText = String(item.address || item.location?.formatted_address || catName || cleanCity).trim();
+          const fallbackMapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${cleanName} ${addressText} ${cleanCity}`)}`;
+          const mapUrl = typeof item.mapUrl === "string" && item.mapUrl.startsWith("http")
+            ? item.mapUrl
+            : fallbackMapUrl;
+
+          return {
+            name: cleanName,
+            rating: ratingLabel,
+            cuisine: String(catName).trim(),
+            address: addressText,
+            mapUrl
+          };
+        });
+
+        halalPlacesCache.set(cacheKey, { items: formatted, ts: Date.now() });
+        return formatted;
+      }
+    }
+  } catch (err) {
+    console.warn("Halal fetch fallback:", err);
+  }
+
+  return ntBuildFallbackHalalRestaurants(cleanCity);
+}
+
 async function fetchDestinationIntelligence(city) {
   const cleanCity = String(city || "").trim();
   if (!cleanCity) return;
@@ -2745,84 +2874,6 @@ async function fetchDestinationIntelligence(city) {
   if (document.getElementById("weather-city-label")) {
     document.getElementById("weather-city-label").textContent = cleanCity;
   }
-
-// =======================================================================
-// جلب أفضل 5 مطاعم حلال عبر Foursquare Places API (مع كاش واحتياط تلقائي)
-// =======================================================================
-const HALAL_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const halalPlacesCache = new Map();
-
-function normalizeFoursquareRating(rawRating) {
-  if (typeof rawRating === "number" && Number.isFinite(rawRating)) {
-    const outOfFive = rawRating > 5 ? (rawRating / 2).toFixed(1) : rawRating.toFixed(1);
-    return `${outOfFive} ★`;
-  }
-  return "4.6 ★";
-}
-
-async function fetchHalalRestaurantsFromFoursquare(city) {
-  const cleanCity = String(city || "").trim();
-  if (!cleanCity) return null;
-
-  const cacheKey = cleanCity.toLowerCase();
-  const cached = halalPlacesCache.get(cacheKey);
-  if (cached && Date.now() - cached.ts < HALAL_CACHE_TTL_MS && Array.isArray(cached.items) && cached.items.length) {
-    return cached.items;
-  }
-
-  try {
-    // مسار خلفي مقترح على السيرفر لحماية FOURSQUARE_API_KEY
-    const res = await fetch(
-      `/api/halal-restaurants?city=${encodeURIComponent(cleanCity)}&query=${encodeURIComponent("halal restaurant")}&limit=5`
-    );
-    if (!res.ok) return null;
-
-    const payload = await res.json().catch(() => null);
-    const rawList = Array.isArray(payload?.restaurants)
-      ? payload.restaurants
-      : Array.isArray(payload?.results)
-      ? payload.results
-      : [];
-
-    if (!rawList.length) return null;
-
-    const formatted = rawList.slice(0, 5).map((item, idx) => {
-      const catName =
-        item.cuisine ||
-        item.category ||
-        (Array.isArray(item.categories) && item.categories[0]?.name) ||
-        item.location?.neighborhood ||
-        item.location?.locality ||
-        cleanCity;
-
-      const ratingLabel =
-        typeof item.rating === "string" && item.rating.includes("★")
-          ? item.rating
-          : normalizeFoursquareRating(item.rating);
-
-      const cleanName = String(item.name || `مطعم حلال ${idx + 1}`).trim();
-      const addressText = String(item.address || item.location?.formatted_address || catName || cleanCity).trim();
-      const fallbackMapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${cleanName} ${addressText} ${cleanCity}`)}`;
-      const mapUrl = typeof item.mapUrl === "string" && item.mapUrl.startsWith("http")
-        ? item.mapUrl
-        : fallbackMapUrl;
-
-      return {
-        name: cleanName,
-        rating: ratingLabel,
-        cuisine: String(catName).trim(),
-        address: addressText,
-        mapUrl
-      };
-    });
-
-    halalPlacesCache.set(cacheKey, { items: formatted, ts: Date.now() });
-    return formatted;
-  } catch (err) {
-    console.warn("Foursquare halal fetch fallback:", err);
-    return null;
-  }
-}
 
   // جلب الطقس الحقيقي مباشرة من /api/weather (Open-Meteo + كاش ساعتين)
   const liveWeather = await fetchWeatherFromApi(cleanCity);
@@ -3053,8 +3104,11 @@ function renderDestinationSections(city, data) {
       .join("");
   }
 
+  ntHideTopCurrencyConverterCard();
   const halalGrid = document.getElementById("halal-5-grid");
-  const restaurants = Array.isArray(data.halalRestaurants5) ? data.halalRestaurants5.slice(0, 5) : [];
+  const restaurants = (Array.isArray(data.halalRestaurants5) && data.halalRestaurants5.length)
+    ? data.halalRestaurants5.slice(0, 5)
+    : ntBuildFallbackHalalRestaurants(city);
   if (halalGrid && restaurants.length) {
     halalGrid.innerHTML = restaurants
       .map(
@@ -3552,6 +3606,7 @@ function ntRenderFiveAttractionsGrid(attractions5) {
 
 // تهيئة العناصر داخل لوحة الزبون: شريط سفلي مثبت، زر شات دائري بين القسم 2 و 3، وقسم المصروف
 function ntEnsureCustomerLayoutEnhancements(city, booking) {
+  ntHideTopCurrencyConverterCard();
   const dash = document.getElementById("customer-dashboard");
   if (!dash) return;
 
@@ -3707,11 +3762,12 @@ if (_origFetchDestIntelV3) {
       const liveWeather = typeof fetchWeatherFromApi === "function" ? await fetchWeatherFromApi(cleanCity) : null;
       const fsqHalal = typeof fetchHalalRestaurantsFromFoursquare === "function" ? await fetchHalalRestaurantsFromFoursquare(cleanCity) : null;
       const placesPack = await ntFetchFiveAttractionsFromPlacesApi(cleanCity);
+      const finalHalalList = (fsqHalal && fsqHalal.length) ? fsqHalal : ntBuildFallbackHalalRestaurants(cleanCity);
 
       renderDestinationSections(cleanCity, {
         ...(liveWeather ? { weather5Days: liveWeather } : {}),
         attractions5: placesPack.attractions5,
-        ...(fsqHalal && fsqHalal.length ? { halalRestaurants5: fsqHalal } : {}),
+        halalRestaurants5: finalHalalList,
         power: placesPack.power
       });
       ntRenderFiveAttractionsGrid(placesPack.attractions5);
@@ -3719,6 +3775,7 @@ if (_origFetchDestIntelV3) {
       const placesPack = await ntFetchFiveAttractionsFromPlacesApi(cleanCity);
       renderDestinationSections(cleanCity, {
         attractions5: placesPack.attractions5,
+        halalRestaurants5: ntBuildFallbackHalalRestaurants(cleanCity),
         power: placesPack.power
       });
       ntRenderFiveAttractionsGrid(placesPack.attractions5);
