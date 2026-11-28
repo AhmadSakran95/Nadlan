@@ -2587,23 +2587,24 @@ function ntConvertFromRight(rawVal) {
 }
 
 function ntGetDestinationDailyUsdPerPerson(destCity) {
-  const text = String(destCity || "").toLowerCase();
+  const cleanCity = String(destCity || "").trim();
+  const text = cleanCity.toLowerCase();
   if (/تايلاند|بانكوك|بوكيت|شيانغ|باتايا|thailand|bangkok|phuket|chiang|pattaya/.test(text)) {
-    return { foodPerPerson: 24, taxiPerPerson: 11, label: "تايلاند" };
+    return { foodPerPerson: 24, taxiPerPerson: 11, label: cleanCity || "تايلاند" };
   }
   if (/جورجيا|باتومي|تبليسي|georgia|batumi|tbilisi/.test(text)) {
-    return { foodPerPerson: 25, taxiPerPerson: 10, label: "جورجيا" };
+    return { foodPerPerson: 25, taxiPerPerson: 10, label: cleanCity || "جورجيا" };
   }
   if (/تركيا|إسطنبول|اسطنبول|أنطاليا|طرابزون|turkey|istanbul|antalya|trabzon/.test(text)) {
-    return { foodPerPerson: 28, taxiPerPerson: 12, label: "تركيا" };
+    return { foodPerPerson: 28, taxiPerPerson: 12, label: cleanCity || "تركيا" };
   }
   if (/دبي|أبوظبي|الشارقة|الإمارات|dubai|abu dhabi|uae/.test(text)) {
-    return { foodPerPerson: 48, taxiPerPerson: 22, label: "الإمارات" };
+    return { foodPerPerson: 48, taxiPerPerson: 22, label: cleanCity || "الإمارات" };
   }
   if (/لندن|باريس|روما|ميلانو|برشلونة|مدريد|فيينا|براغ|بودابست|أثينا|أمستردام|زيورخ|london|paris|rome|milan|barcelona|madrid|vienna|prague|budapest|athens|amsterdam|zurich/.test(text)) {
-    return { foodPerPerson: 55, taxiPerPerson: 24, label: city || "الوجهة" };
+    return { foodPerPerson: 55, taxiPerPerson: 24, label: cleanCity || "الوجهة" };
   }
-  return { foodPerPerson: 35, taxiPerPerson: 15, label: city || "الوجهة" };
+  return { foodPerPerson: 35, taxiPerPerson: 15, label: cleanCity || "الوجهة" };
 }
 
 function ntHideTopCurrencyConverterCard() {
