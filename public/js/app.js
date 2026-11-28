@@ -3433,13 +3433,18 @@ const NT_V3_STATE = {
 
 const NT_PLACES_FALLBACK_BY_CITY = {
   default: [
-    { name: "البلدة القديمة والأسواق التاريخية", rating: "4.8 ★", area: "وسط المدينة", desc: "أزقة تاريخية وأسواق شعبية ومقاهي محلية." },
-    { name: "الكورنيش والواجهة البحرية", rating: "4.7 ★", area: "الواجهة البحرية", desc: "ممشى مفتوح مثالي للمشي في المساء والتقاط الصور." },
-    { name: "الحديقة النباتية والمتنزهات الكبرى", rating: "4.8 ★", area: "الضواحي الخضراء", desc: "مساحات خضراء واسعة ومناسبة للعائلات والاسترخاء." },
-    { name: "نقطة الإطلالة البانورامية", rating: "4.9 ★", area: "المرتفعات", desc: "إطلالة شاملة على المدينة ومعالمها الرئيسية." },
-    { name: "الحي الحديث ومراكز التسوق", rating: "4.6 ★", area: "المركز التجاري", desc: "محلات تجارية ومطاعم ومرافق خدمات متكاملة." }
+    { name: "البلدة القديمة والأسواق التاريخية", rating: "4.8 ★", area: "وسط المدينة", desc: "أزقة تاريخية ومعالم تراثية وثقافية بارزة." },
+    { name: "الكورنيش والواجهة البحرية", rating: "4.7 ★", area: "الواجهة البحرية", desc: "ممشى بحري مفتوح وإطلالات خلابة للمشي." },
+    { name: "الحدائق والمتنزهات الطبيعية", rating: "4.8 ★", area: "المساحات الخضراء", desc: "منتزهات واسعة وأجواء طبيعية مناسبة للعائلات." },
+    { name: "نقطة الإطلالة البانورامية", rating: "4.9 ★", area: "المرتفعات", desc: "إطلالة مرتفعة تكشف معالم المدينة من الأعلى." },
+    { name: "المعالم والمتاحف والأحياء السياحية", rating: "4.7 ★", area: "أبرز الأحياء", desc: "معالم بارزة وساحات مفتوحة تستحق الزيارة." }
   ]
 };
+
+function ntIsRestaurantPlace(item) {
+  const txt = `${item?.name || ""} ${item?.cuisine || ""} ${item?.category || ""} ${item?.address || ""}`.toLowerCase();
+  return /restaurant|cafe|coffee|halal|grill|burger|pizza|bakery|kebab|shawarma|مطعم|مقهى|كافيه|مشاوي|حلال|شاورما|بيتزا/.test(txt);
+}
 
 function ntGetPowerSpecByCity(city) {
   const t = String(city || "").toLowerCase();
@@ -3480,7 +3485,7 @@ async function ntFetchFiveAttractionsFromPlacesApi(city) {
   const power = ntGetPowerSpecByCity(cleanCity);
   try {
     const res = await fetch(
-      `/api/halal-restaurants?city=${encodeURIComponent(cleanCity)}&query=${encodeURIComponent("tourist attractions sightseeing")}&limit=5`
+      `/api/halal-restaurants?city=${encodeURIComponent(cleanCity)}&query=${encodeURIComponent("top tourist attractions landmarks viewpoint beach park")}&limit=10`
     );
     if (res.ok) {
       const payload = await res.json().catch(() => null);
@@ -3489,12 +3494,13 @@ async function ntFetchFiveAttractionsFromPlacesApi(city) {
         : Array.isArray(payload?.results)
         ? payload.results
         : [];
-      if (rawList.length) {
-        const items = rawList.slice(0, 5).map((item, i) => ({
+      const nonRestaurants = rawList.filter((item) => !ntIsRestaurantPlace(item));
+      if (nonRestaurants.length >= 3) {
+        const items = nonRestaurants.slice(0, 5).map((item, i) => ({
           name: String(item.name || `منطقة سياحية ${i + 1}`).trim(),
-          rating: typeof item.rating === "string" && item.rating.includes("★") ? item.rating : "4.7 ★",
-          area: String(item.cuisine || item.category || item.address || cleanCity).trim(),
-          desc: String(item.address || item.cuisine || `من أبرز المناطق للزيارة في ${cleanCity}`).trim(),
+          rating: typeof item.rating === "string" && item.rating.includes("★") ? item.rating : "4.8 ★",
+          area: String(item.address || item.cuisine || item.category || cleanCity).trim(),
+          desc: `من أبرز المناطق والمعالم السياحية في ${cleanCity}`,
           mapUrl: typeof item.mapUrl === "string" && item.mapUrl.startsWith("http")
             ? item.mapUrl
             : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${item.name || ""} ${cleanCity}`)}`
@@ -3549,48 +3555,17 @@ function ntEnsureCustomerLayoutEnhancements(city, booking) {
   const dash = document.getElementById("customer-dashboard");
   if (!dash) return;
 
-  // 1. قسم تقدير المصروف داخل نفس حاوية العملات/الميزانية إن وجدت أو داخل الداشبورد
-  const currencyBox = document.getElementById("currency-converter-card") || document.getElementById("currency-result-text")?.closest("div.bg-white, div.rounded-3xl, section") || null;
-  let budgetCard = document.getElementById("nt-v3-expense-estimator");
-  if (!budgetCard) {
-    budgetCard = document.createElement("div");
-    budgetCard.id = "nt-v3-expense-estimator";
-    budgetCard.className = "bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-2xs mt-4";
-    if (currencyBox && currencyBox.parentNode) {
-      currencyBox.parentNode.insertBefore(budgetCard, currencyBox.nextSibling);
-    } else {
-      dash.appendChild(budgetCard);
-    }
+  // إزالة أي بطاقة مكررة قديمة لتقدير المصروف
+  const oldBudgetCard = document.getElementById("nt-v3-expense-estimator");
+  if (oldBudgetCard) oldBudgetCard.remove();
+  const quickToolsHost = document.getElementById("nt-quick-tools-container");
+  if (quickToolsHost) {
+    const firstQuickCard = quickToolsHost.firstElementChild;
+    if (firstQuickCard) firstQuickCard.remove();
   }
-  const paxCount = Math.max(1, (booking?.passengers || []).length || 1);
-  const dailyRates = ntGetDestinationDailyUsdPerPerson(city);
-  const estFoodUsd = dailyRates.foodPerPerson * paxCount;
-  const estTaxiUsd = dailyRates.taxiPerPerson * paxCount;
-  const estTotalUsd = estFoodUsd + estTaxiUsd;
-  budgetCard.innerHTML = `
-    <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-      <div class="flex items-center gap-2">
-        <span class="w-7 h-7 rounded-xl bg-emerald-700 text-white text-xs font-black flex items-center justify-center">💰</span>
-        <h3 class="text-sm sm:text-base font-black text-slate-900">تقدير المصروف اليومي (${escapeHtml(city || "الوجهة")})</h3>
-      </div>
-      <span class="px-3 py-1 rounded-full bg-emerald-50 text-emerald-900 border border-emerald-200 text-xs font-black">${paxCount} ${paxCount === 1 ? "مسافر" : "مسافرين"}</span>
-    </div>
-    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-center">
-      <div class="rounded-2xl bg-slate-50 border border-slate-200 p-3">
-        <span class="block text-[11px] font-bold text-slate-500">🍽️ تقدير الطعام / يوم</span>
-        <span class="text-sm font-black text-slate-900">≈ $${estFoodUsd}</span>
-      </div>
-      <div class="rounded-2xl bg-slate-50 border border-slate-200 p-3">
-        <span class="block text-[11px] font-bold text-slate-500">🚕 تقدير التاكسي / يوم</span>
-        <span class="text-sm font-black text-slate-900">≈ $${estTaxiUsd}</span>
-      </div>
-      <div class="rounded-2xl bg-amber-50 border border-amber-200 p-3">
-        <span class="block text-[11px] font-bold text-amber-950">📊 الإجمالي التقريبي / يوم</span>
-        <span class="text-sm font-black text-amber-950">≈ $${estTotalUsd}</span>
-      </div>
-    </div>
-    <p class="text-[11px] text-slate-500 font-semibold">تقدير استرشادي للمصاريف اليومية الأساسية حسب عدد المسافرين في الحجز.</p>
-  `;
+  if (typeof ntEnsureExpenseEstimatorCard === "function") {
+    ntEnsureExpenseEstimatorCard(city, booking);
+  }
 
   // 2. زر الشات الدائري المرتب بين القسم الثاني (الطقس) والقسم الثالث (أبرز المناطق)
   const weatherSection = document.getElementById("weather-5days-grid")?.closest("section, div.rounded-3xl, div.bg-white") || null;
@@ -3756,9 +3731,13 @@ if (_origFetchDestIntelV3) {
 const _origRenderDestSectionsV3 = typeof renderDestinationSections === "function" ? renderDestinationSections : null;
 if (_origRenderDestSectionsV3) {
   renderDestinationSections = function(city, data) {
-    _origRenderDestSectionsV3.call(this, city, data || {});
-    if (data && Array.isArray(data.attractions5) && data.attractions5.length) {
-      ntRenderFiveAttractionsGrid(data.attractions5);
+    const safeData = Object.assign({}, data || {});
+    if (Array.isArray(safeData.attractions5) && safeData.attractions5.length) {
+      safeData.attractions4 = safeData.attractions5.slice(0, 5);
+    }
+    _origRenderDestSectionsV3.call(this, city, safeData);
+    if (Array.isArray(safeData.attractions5) && safeData.attractions5.length) {
+      ntRenderFiveAttractionsGrid(safeData.attractions5);
     }
   };
 }
