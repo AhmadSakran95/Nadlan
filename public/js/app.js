@@ -2665,7 +2665,7 @@ function ntEnsureExpenseEstimatorCard(destCity, booking) {
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div class="rounded-2xl border border-slate-200 bg-slate-50 p-3 flex items-center justify-between gap-2">
           <select id="nt-direct-from-select" onchange="ntOnDirectFromChange()" class="bg-transparent text-xs sm:text-sm font-black text-slate-900 focus:outline-none cursor-pointer">
-            ${CURRENCY_CATALOG.map((c) => `<option value="${c.code}" ${c.code === "USD" ? "selected" : ""}>${c.labelAr} (${c.code})</option>`).join("")}
+            ${CURRENCY_CATALOG.map((c) => `<option value="${c.code}" ${c.code === "ILS" ? "selected" : ""}>${c.labelAr} (${c.code})</option>`).join("")}
           </select>
           <span class="h-6 w-px bg-slate-300"></span>
           <input
@@ -2681,7 +2681,7 @@ function ntEnsureExpenseEstimatorCard(destCity, booking) {
 
         <div class="rounded-2xl border border-slate-200 bg-slate-50 p-3 flex items-center justify-between gap-2">
           <select id="nt-direct-to-select" onchange="ntOnDirectToChange()" class="bg-transparent text-xs sm:text-sm font-black text-slate-900 focus:outline-none cursor-pointer">
-            ${CURRENCY_CATALOG.map((c) => `<option value="${c.code}" ${c.code === "ILS" ? "selected" : ""}>${c.labelAr} (${c.code})</option>`).join("")}
+            ${CURRENCY_CATALOG.map((c) => `<option value="${c.code}" ${c.code === destCode ? "selected" : ""}>${c.labelAr} (${c.code})</option>`).join("")}
           </select>
           <span class="h-6 w-px bg-slate-300"></span>
           <input
@@ -2732,7 +2732,13 @@ function ntEnsureExpenseEstimatorCard(destCity, booking) {
   `;
 
   ensureCurrencySelectHasAllCurrencies();
-  ntSyncDirectRate("USD", "ILS").then(() => {
+  const directFromSel = document.getElementById("nt-direct-from-select");
+  const directToSel = document.getElementById("nt-direct-to-select");
+  if (directFromSel) directFromSel.value = "ILS";
+  if (directToSel && Array.from(directToSel.options).some((o) => o.value === destCode)) {
+    directToSel.value = destCode;
+  }
+  ntSyncDirectRate("ILS", destCode).then(() => {
     const leftVal = document.getElementById("nt-direct-from-amount")?.value || "100";
     ntConvertFromLeft(leftVal);
   });
@@ -3626,46 +3632,41 @@ function ntEnsureCustomerLayoutEnhancements(city, booking) {
   const oldMidChat = document.getElementById("nt-v3-mid-chat-orb");
   if (oldMidChat) oldMidChat.remove();
 
-  // 3. شريط سفلي مثبت مع زر الشات الذكي في المنتصف بين الطقس والمناطق والمطاعم
+  // 3. شريط سفلي مثبت بأيقونات فقط وأحجام متساوية مع الشات في المنتصف
   let bottomBar = document.getElementById("nt-v3-whatsapp-bottom-bar");
   if (!bottomBar) {
     bottomBar = document.createElement("nav");
     bottomBar.id = "nt-v3-whatsapp-bottom-bar";
     bottomBar.setAttribute("aria-label", "أقسام الرحلة السريعة");
-    bottomBar.className = "fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-6px_24px_rgba(15,23,42,0.08)] px-2 py-1.5";
+    bottomBar.className = "fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-6px_24px_rgba(15,23,42,0.08)] px-3 py-2";
     bottomBar.innerHTML = `
-      <div class="max-w-3xl mx-auto flex items-center justify-between gap-1 text-center">
-        <button id="nt-v3-tab-trip" type="button" onclick="ntSelectBottomSection('trip')" class="nt-v3-nav-btn flex-1 min-w-0 flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer bg-brand-700 text-white">
-          <span class="text-base leading-none">✈️</span>
-          <span class="mt-1 truncate">الرحلة</span>
+      <div class="max-w-3xl mx-auto grid grid-cols-5 items-center justify-items-center gap-2">
+        <button id="nt-v3-tab-trip" type="button" onclick="ntSelectBottomSection('trip')" aria-label="الرحلة" title="الرحلة" class="nt-v3-nav-btn w-12 h-12 rounded-2xl flex items-center justify-center text-xl leading-none transition cursor-pointer bg-brand-700 text-white shadow-2xs">
+          <span>✈️</span>
         </button>
-        <button id="nt-v3-tab-weather" type="button" onclick="ntSelectBottomSection('weather')" class="nt-v3-nav-btn flex-1 min-w-0 flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer text-slate-700 hover:bg-slate-100">
-          <span class="text-base leading-none">🌤️</span>
-          <span class="mt-1 truncate">الطقس</span>
+        <button id="nt-v3-tab-weather" type="button" onclick="ntSelectBottomSection('weather')" aria-label="الطقس" title="الطقس" class="nt-v3-nav-btn w-12 h-12 rounded-2xl flex items-center justify-center text-xl leading-none transition cursor-pointer text-slate-700 hover:bg-slate-100">
+          <span>🌤️</span>
         </button>
         <button
           id="nt-v3-bar-chat-btn"
           type="button"
           onclick="ntFocusAssistantChat()"
-          aria-label="مساعد ندلان تورز الذكي"
-          title="فتح شات الذكاء الاصطناعي"
-          class="shrink-0 w-12 h-12 -mt-4 rounded-full bg-gradient-to-br from-brand-700 via-brand-800 to-slate-950 text-amber-300 border-2 border-amber-400 shadow-lg hover:scale-105 active:scale-95 transition flex flex-col items-center justify-center cursor-pointer"
+          aria-label="شات الذكاء الاصطناعي"
+          title="شات الذكاء الاصطناعي"
+          class="w-12 h-12 rounded-2xl bg-gradient-to-br from-brand-700 via-brand-800 to-slate-950 text-amber-300 border-2 border-amber-400 shadow-md hover:scale-105 active:scale-95 transition flex items-center justify-center text-xl leading-none cursor-pointer"
         >
-          <span class="text-base leading-none">🤖</span>
-          <span class="text-[9px] font-black text-white mt-0.5 leading-none">شات AI</span>
+          <span>🤖</span>
         </button>
-        <button id="nt-v3-tab-explore" type="button" onclick="ntSelectBottomSection('explore')" class="nt-v3-nav-btn flex-1 min-w-0 flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer text-slate-700 hover:bg-slate-100">
-          <span class="text-base leading-none">📍</span>
-          <span class="mt-1 truncate">المناطق والمطاعم</span>
+        <button id="nt-v3-tab-explore" type="button" onclick="ntSelectBottomSection('explore')" aria-label="المناطق والمطاعم" title="المناطق والمطاعم" class="nt-v3-nav-btn w-12 h-12 rounded-2xl flex items-center justify-center text-xl leading-none transition cursor-pointer text-slate-700 hover:bg-slate-100">
+          <span>📍</span>
         </button>
-        <button id="nt-v3-tab-budget" type="button" onclick="ntSelectBottomSection('budget')" class="nt-v3-nav-btn flex-1 min-w-0 flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer text-slate-700 hover:bg-slate-100">
-          <span class="text-base leading-none">💱</span>
-          <span class="mt-1 truncate">العملات والمصروف</span>
+        <button id="nt-v3-tab-budget" type="button" onclick="ntSelectBottomSection('budget')" aria-label="العملات والمصروف" title="العملات والمصروف" class="nt-v3-nav-btn w-12 h-12 rounded-2xl flex items-center justify-center text-xl leading-none transition cursor-pointer text-slate-700 hover:bg-slate-100">
+          <span>💱</span>
         </button>
       </div>
     `;
     document.body.appendChild(bottomBar);
-    document.body.style.paddingBottom = "82px";
+    document.body.style.paddingBottom = "76px";
   }
 
   ntUpdateBottomBarActiveState(NT_V3_STATE.activeTab);
@@ -3683,9 +3684,9 @@ function ntUpdateBottomBarActiveState(tabKey) {
     const btn = document.getElementById(id);
     if (!btn) return;
     if (k === tabKey) {
-      btn.className = "nt-v3-nav-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer bg-brand-700 text-white shadow-2xs";
+      btn.className = "nt-v3-nav-btn w-12 h-12 rounded-2xl flex items-center justify-center text-xl leading-none transition cursor-pointer bg-brand-700 text-white shadow-2xs";
     } else {
-      btn.className = "nt-v3-nav-btn flex flex-col items-center justify-center py-1.5 px-1 rounded-2xl text-[11px] font-black transition cursor-pointer text-slate-700 hover:bg-slate-100";
+      btn.className = "nt-v3-nav-btn w-12 h-12 rounded-2xl flex items-center justify-center text-xl leading-none transition cursor-pointer text-slate-700 hover:bg-slate-100";
     }
   });
 }
@@ -3711,11 +3712,12 @@ function ntSelectBottomSection(tabKey) {
 
 function ntFocusAssistantChat() {
   const chatInput = document.getElementById("ai-chat-input");
+  const chatMessages = document.getElementById("ai-chat-messages");
   const chatBox =
     document.getElementById("ai-chat-panel") ||
     document.getElementById("ai-chat-modal") ||
     chatInput?.closest("section, div.rounded-3xl, div.bg-white") ||
-    document.getElementById("ai-chat-messages")?.parentElement;
+    chatMessages?.parentElement;
 
   if (chatBox && chatBox.classList.contains("hidden")) {
     chatBox.classList.remove("hidden");
@@ -3724,13 +3726,28 @@ function ntFocusAssistantChat() {
     }
   }
 
-  if (chatBox) {
-    const y = chatBox.getBoundingClientRect().top + window.scrollY - 76;
-    window.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+  if (chatMessages) {
+    chatMessages.scrollTop = chatMessages.scrollHeight;
   }
+
+  if (chatBox) {
+    const rect = chatBox.getBoundingClientRect();
+    const targetY = rect.top + window.scrollY - 24;
+    window.scrollTo({ top: Math.max(0, targetY), behavior: "smooth" });
+  }
+
   setTimeout(() => {
-    if (chatInput) chatInput.focus();
-  }, 350);
+    if (chatInput) {
+      try {
+        chatInput.focus({ preventScroll: true });
+      } catch (_) {
+        chatInput.focus();
+      }
+    }
+    if (chatMessages) {
+      chatMessages.scrollTop = chatMessages.scrollHeight;
+    }
+  }, 320);
 }
 
 // تحديث دالة جلب معلومات الوجهة لتشمل 5 مناطق عبر نفس API المطاعم وبدون الاعتماد على Gemini للمناطق/المطاعم/الكهرباء
