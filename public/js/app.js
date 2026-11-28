@@ -3826,22 +3826,17 @@ function ntNormalizeChatBoxLayout() {
   ntHideLegacyFloatingChatElements();
   const chatInput = document.getElementById("ai-chat-input");
   const chatMessages = document.getElementById("ai-chat-messages");
-  const chatBox =
-    document.getElementById("ai-chat-panel") ||
-    document.getElementById("ai-chat-modal") ||
-    chatInput?.closest("section, div.rounded-3xl, div.bg-white") ||
-    chatMessages?.parentElement;
 
-  if (!chatBox) return;
-
-  // الحفاظ على الانسيابية الطبيعية دون تعليق أو إجبار display على عنصر مخفي
-  if (!chatBox.classList.contains("hidden")) {
-    chatBox.style.maxWidth = "min(580px, 94vw)";
-    chatBox.style.width = "100%";
+  if (chatInput) {
+    chatInput.setAttribute("dir", "rtl");
+    chatInput.style.textAlign = "right";
+    chatInput.classList.remove("mx-auto", "text-center");
+    chatInput.classList.add("text-right");
   }
-
   if (chatMessages) {
-    chatMessages.style.maxHeight = "240px";
+    chatMessages.setAttribute("dir", "rtl");
+    chatMessages.style.textAlign = "right";
+    chatMessages.style.maxHeight = "250px";
     chatMessages.style.overflowY = "auto";
   }
 }
@@ -3851,8 +3846,9 @@ function ntEnsureFloatingChatPopup(chatInput, chatMessages, existingChatBox) {
   if (!popup) {
     popup = document.createElement("div");
     popup.id = "nt-floating-chat-popup";
+    popup.setAttribute("dir", "rtl");
     popup.className =
-      "fixed bottom-24 inset-x-3 sm:inset-x-auto sm:left-6 z-50 w-auto sm:w-[430px] max-h-[72vh] rounded-3xl bg-white border border-slate-200 shadow-2xl flex flex-col overflow-hidden transition-all duration-200";
+      "fixed bottom-24 inset-x-3 sm:inset-x-auto sm:left-6 z-50 w-auto sm:w-[440px] max-h-[76vh] rounded-3xl bg-white border border-slate-200 shadow-2xl flex flex-col overflow-hidden transition-all duration-200 text-right";
     popup.innerHTML = `
       <div class="px-4 py-3 bg-gradient-to-l from-slate-950 via-brand-900 to-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
         <div class="flex items-center gap-2.5">
@@ -3880,43 +3876,70 @@ function ntEnsureFloatingChatPopup(chatInput, chatMessages, existingChatBox) {
           </button>
         </div>
       </div>
-      <div id="nt-popup-chat-body" class="p-3.5 space-y-3 overflow-y-auto flex-1 bg-slate-50/60"></div>
+      <div id="nt-popup-chat-body" class="p-3 space-y-2.5 overflow-y-auto flex-1 bg-slate-50/70 text-right"></div>
     `;
     document.body.appendChild(popup);
   }
 
   const body = popup.querySelector("#nt-popup-chat-body");
   if (body) {
-    // نقل العناصر الحقيقية للشات داخل النافذة المنبثقة بدون تحريك الصفحة
-    const parentCard =
-      existingChatBox ||
-      chatInput?.closest("section, div.rounded-3xl, div.bg-white") ||
-      chatMessages?.parentElement;
+    // نقل العناصر الداخلية للشات مباشرة (الرسائل + الأزرار السريعة + الفورم) بدون هيدر الشات المكرر وبدون توسيط أفقي
+    const formEl = chatInput?.closest("form");
+    const quickButtonsRow =
+      chatMessages?.nextElementSibling && chatMessages.nextElementSibling !== formEl
+        ? chatMessages.nextElementSibling
+        : null;
 
-    if (parentCard && parentCard.id !== "nt-floating-chat-popup") {
-      // إذا كان الصندوق الأصلي مخفياً بـ hidden، نظهره داخل البوب أب ونخفي الغلاف الخارجي الفائض فقط إذا كان مودالاً
-      parentCard.classList.remove("hidden");
-      if (parentCard.style.display === "none") {
-        parentCard.style.display = "block";
-      }
-      if (!popup.contains(parentCard)) {
-        // نحفظ مرجع المكان الأصلي لإعادته عند الإغلاق
-        if (!popup._origParent && parentCard.parentElement) {
-          popup._origParent = parentCard.parentElement;
-          popup._origNextSibling = parentCard.nextSibling;
+    if (existingChatBox) {
+      existingChatBox.classList.add("hidden");
+      existingChatBox.style.setProperty("display", "none", "important");
+    }
+
+    const itemsToPlace = [chatMessages, quickButtonsRow, formEl].filter(Boolean);
+    if (itemsToPlace.length > 0) {
+      itemsToPlace.forEach((el) => {
+        el.classList.remove("hidden");
+        el.style.display = "";
+        el.style.maxWidth = "100%";
+        el.style.width = "100%";
+        el.style.margin = "0";
+        el.style.textAlign = "right";
+        if (!body.contains(el)) {
+          body.appendChild(el);
         }
-        body.appendChild(parentCard);
+      });
+    } else if (existingChatBox) {
+      existingChatBox.classList.remove("hidden");
+      existingChatBox.style.display = "block";
+      existingChatBox.style.maxWidth = "100%";
+      existingChatBox.style.width = "100%";
+      existingChatBox.style.margin = "0";
+      if (!body.contains(existingChatBox)) {
+        body.appendChild(existingChatBox);
       }
-    } else {
-      if (chatMessages && !popup.contains(chatMessages)) {
-        chatMessages.classList.remove("hidden");
-        body.appendChild(chatMessages);
-      }
-      const formEl = chatInput?.closest("form");
-      if (formEl && !popup.contains(formEl)) {
-        formEl.classList.remove("hidden");
-        body.appendChild(formEl);
-      }
+    }
+
+    // إصلاح اتجاه النص والكتابة من اليمين ومن البداية داخل الفورم والرسائل
+    if (formEl) {
+      formEl.setAttribute("dir", "rtl");
+      formEl.classList.add("flex", "items-center", "gap-2", "w-full");
+    }
+    if (chatInput) {
+      chatInput.setAttribute("dir", "rtl");
+      chatInput.style.textAlign = "right";
+      chatInput.style.flex = "1";
+      chatInput.style.minWidth = "0";
+      chatInput.style.width = "100%";
+      chatInput.style.marginLeft = "0";
+      chatInput.style.marginRight = "0";
+      chatInput.classList.remove("mx-auto", "text-center", "text-left");
+      chatInput.classList.add("text-right", "flex-1", "min-w-0");
+    }
+    if (chatMessages) {
+      chatMessages.setAttribute("dir", "rtl");
+      chatMessages.style.textAlign = "right";
+      chatMessages.style.maxHeight = "250px";
+      chatMessages.style.overflowY = "auto";
     }
   }
 
