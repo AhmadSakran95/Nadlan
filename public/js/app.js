@@ -1322,6 +1322,19 @@ function resetAdminForm() {
 }
 
 async function deleteBooking(bookingId) {
+  const target = bookings.find((b) => b.id === bookingId);
+  const label = target
+    ? `${target.firstName || ""} ${target.lastName || ""} (${target.pnr || bookingId})`.trim()
+    : `الحجز (${bookingId})`;
+
+  const confirmed = window.confirm(
+    `تحذير: هل أنت موافق على مسح ${label} نهائياً من قاعدة البيانات؟\nاضغط "نعم / موافق" للتأكيد أو "إلغاء" للتراجع.`
+  );
+  if (!confirmed) {
+    showToast("تم إلغاء عملية المسح");
+    return;
+  }
+
   try {
     await apiRequest(`/api/bookings/${encodeURIComponent(bookingId)}`, { method: "DELETE" });
     bookings = bookings.filter((b) => b.id !== bookingId);
