@@ -4512,3 +4512,169 @@ window.addEventListener("DOMContentLoaded", () => {
     ntSyncBottomBarVisibilityForPortal();
   }, 120);
 });
+
+
+// =======================================================================
+// جلب أبرز 5 فعاليات ومعالم سياحية من Foursquare (مع كاش واحتياط تلقائي)
+// =======================================================================
+const NT_ATTRACTIONS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const ntAttractionsCache = new Map();
+
+function ntBuildFallbackAttractions5(city) {
+  const c = String(city || "الوجهة").trim();
+  const base = [
+    { name: `البلدة القديمة والأسواق التاريخية — ${c}`, rating: "4.8 ★", area: c, desc: `جولة واستكشاف معالم وأسواق ${c} التاريخية.` },
+    { name: `الكورنيش والواجهة البحرية — ${c}`, rating: "4.7 ★", area: c, desc: `ممشى بحري وفعالية تنزه مفتوحة في ${c}.` },
+    { name: `الحدائق والمتنزهات الطبيعية — ${c}`, rating: "4.8 ★", area: c, desc: `مساحات خضراء وفعاليات عائلية في ${c}.` },
+    { name: `نقطة الإطلالة البانورامية — ${c}`, rating: "4.9 ★", area: c, desc: `إطلالة بانورامية مميزة على معالم ${c}.` },
+    { name: `المعالم والمتاحف والأنشطة الترفيهية — ${c}`, rating: "4.7 ★", area: c, desc: `فعاليات ثقافية وترفيهية بارزة في ${c}.` }
+  ];
+  return base.map((item) => ({
+    ...item,
+    mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${item.name} ${c}`)}`
+  }));
+}
+
+async function ntFetchFiveFoursquareAttractions(city) {
+  const cleanCity = String(city || "").trim();
+  if (!cleanCity) return ntBuildFallbackAttractions5(cleanCity);
+
+  const cacheKey = cleanCity.toLowerCase();
+  const cached = ntAttractionsCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < NT_ATTRACTIONS_CACHE_TTL_MS && Array.isArray(cached.items) && cached.items.length) {
+    return cached.items;
+  }
+
+  const queries = ["tourist attraction", "things to do", "park landmark museum"];
+  for (const q of queries) {
+    try {
+      const res = await fetch(
+        `/api/halal-restaurants?city=${encodeURIComponent(cleanCity)}&query=${encodeURIComponent(q)}&limit=8`
+      );
+      if (!res.ok) continue;
+      const payload = await res.json().catch(() => null);
+      const rawList = Array.isArray(payload?.restaurants)
+        ? payload.restaurants
+        : Array.isArray(payload?.results)
+        ? payload.results
+        : [];
+
+      const nonFood = rawList.filter((item) => !ntIsRestaurantPlace(item));
+      const pool = nonFood.length ? nonFood : rawList;
+      if (pool.length) {
+        const items = pool.slice(0, 5).map((item, idx) => {
+          const catName =
+            item.cuisine ||
+            item.category ||
+            (Array.isArray(item.categories) && item.categories[0]?.name) ||
+            item.location?.neighborhood ||
+            item.location?.locality ||
+            cleanCity;
+
+          const ratingLabel =
+            typeof item.rating === "string" && item.rating.includes("★")
+              ? item.rating
+              : normalizeFoursquareRating(item.rating);
+
+          const cleanName = String(item.name || `فعالية سياحية ${idx + 1}`).trim();
+          const addressText = String(item.address || item.location?.formatted_address || catName || cleanCity).trim();
+          const mapUrl = typeof item.mapUrl === "string" && item.mapUrl.startsWith("http")
+            ? item.mapUrl
+            : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${cleanName} ${addressText} ${cleanCity}`)}`;
+
+          return {
+            name: cleanName,
+            rating: ratingLabel,
+            area: String(catName).trim(),
+            desc: addressText,
+            mapUrl
+          };
+        });
+
+        ntAttractionsCache.set(cacheKey, { items, ts: Date.now() });
+        return items;
+      }
+    } catch (_) {}
+  }
+
+  return ntBuildFallbackAttractions5(cleanCity);
+}
+
+function ntRenderFiveAttractionsGrid(attractions5) {
+  const attrGrid = document.getElementById("attractions-4-grid");
+  if (!attrGrid || !Array.isArray(attractions5) || !attractions5.length) return;
+  attrGrid.innerHTML = attractions5
+    .slice(0, 5)
+    .map((a, idx) => {
+      const safeName = escapeHtml(a.name || "");
+      const safeDesc = escapeHtml(a.desc || "");
+      const safeArea = escapeHtml(a.area || "");
+      const mapHref = a.mapUrl && /^https?:\/\//i.test(a.mapUrl)
+        ? a.mapUrl
+        : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(a.name || "")}`;
+      return `
+        <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-start justify-between gap-3">
+          <div class="flex items-start gap-3">
+            <span class="w-7 h-7 rounded-xl bg-brand-700 text-white text-xs font-black flex items-center justify-center shrink-0">${idx + 1}</span>
+            <div>
+              <h4 class="text-sm font-black text-slate-900">${safeName}</h4>
+              <p class="text-xs text-slate-600 mt-0.5 leading-relaxed">${safeDesc}</p>
+              ${safeArea ? `<span class="inline-block mt-1 text-[11px] font-bold text-slate-500">📍 ${safeArea}</span>` : ""}
+            </div>
+          </div>
+          <div class="flex flex-col items-end gap-1.5 shrink-0">
+            <span class="px-2.5 py-0.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-black">${escapeHtml(a.rating || "4.8 ★")}</span>
+            <a href="${escapeHtml(mapHref)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-[11px] font-black transition">🗺️ الموقع</a>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+const _origFetchDestIntel5Attr = typeof fetchDestinationIntelligence === "function" ? fetchDestinationIntelligence : null;
+if (_origFetchDestIntel5Attr) {
+  fetchDestinationIntelligence = async function(city) {
+    const cleanCity = String(city || "").trim();
+    if (!cleanCity) return;
+    NT_V3_STATE.lastCity = cleanCity;
+    ntEnsureCustomerLayoutEnhancements(cleanCity, activeCustomerBooking);
+
+    const dots = document.getElementById("dest-loading-dots");
+    if (dots) dots.classList.remove("hidden");
+
+    const power = ntGetPowerSpecByCity(cleanCity);
+    const liveWeather = typeof fetchWeatherFromApi === "function" ? await fetchWeatherFromApi(cleanCity) : null;
+    const [fsqHalal, fsqAttr5] = await Promise.all([
+      typeof fetchHalalRestaurantsFromFoursquare === "function" ? fetchHalalRestaurantsFromFoursquare(cleanCity) : Promise.resolve(null),
+      ntFetchFiveFoursquareAttractions(cleanCity)
+    ]);
+
+    const finalHalalList = (fsqHalal && fsqHalal.length) ? fsqHalal : ntBuildFallbackHalalRestaurants(cleanCity);
+    const finalAttr5 = (fsqAttr5 && fsqAttr5.length) ? fsqAttr5 : ntBuildFallbackAttractions5(cleanCity);
+
+    renderDestinationSections(cleanCity, {
+      ...(liveWeather ? { weather5Days: liveWeather } : {}),
+      attractions4: finalAttr5,
+      halalRestaurants5: finalHalalList,
+      power
+    });
+    ntRenderFiveAttractionsGrid(finalAttr5);
+
+    if (dots) dots.classList.add("hidden");
+  };
+}
+
+const _origRenderDestSections5Attr = typeof renderDestinationSections === "function" ? renderDestinationSections : null;
+if (_origRenderDestSections5Attr) {
+  renderDestinationSections = function(city, data) {
+    const safeData = Object.assign({}, data || {});
+    if (Array.isArray(safeData.attractions4) && safeData.attractions4.length) {
+      safeData.attractions4 = safeData.attractions4.slice(0, 5);
+    }
+    _origRenderDestSections5Attr.call(this, city, safeData);
+    if (Array.isArray(safeData.attractions4) && safeData.attractions4.length) {
+      ntRenderFiveAttractionsGrid(safeData.attractions4);
+    }
+  };
+}
