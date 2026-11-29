@@ -1553,19 +1553,173 @@ function loginCustomerPortal() {
   openBookingInCustomerPortal(found.id);
 }
 
-function openBookingInCustomerPortal(bookingId) {
+
+// =======================================================================
+// شاشة التحميل التفاعلية للزبون (طيران + لوجو NADLANTOURS)
+// =======================================================================
+let ntLoadingOverlayTimer = null;
+
+function ntEnsureBookingLoadingOverlay() {
+  let overlay = document.getElementById("nt-booking-loading-overlay");
+  if (overlay) return overlay;
+
+  const styleId = "nt-booking-loading-styles";
+  if (!document.getElementById(styleId)) {
+    const style = document.createElement("style");
+    style.id = styleId;
+    style.textContent = `
+      @keyframes ntPlaneFly {
+        0% { transform: translateX(65px) translateY(8px) rotate(-8deg); opacity: 0; }
+        20% { opacity: 1; }
+        50% { transform: translateX(0px) translateY(-4px) rotate(0deg); opacity: 1; }
+        80% { opacity: 1; }
+        100% { transform: translateX(-65px) translateY(8px) rotate(8deg); opacity: 0; }
+      }
+      @keyframes ntRunwayDash {
+        0% { stroke-dashoffset: 0; }
+        100% { stroke-dashoffset: -48; }
+      }
+      @keyframes ntPulseGlow {
+        0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.35); }
+        50% { transform: scale(1.03); box-shadow: 0 0 28px 6px rgba(251, 191, 36, 0.25); }
+      }
+      .nt-plane-anim {
+        animation: ntPlaneFly 2.4s ease-in-out infinite;
+      }
+      .nt-runway-anim {
+        stroke-dasharray: 8 8;
+        animation: ntRunwayDash 1.1s linear infinite;
+      }
+      .nt-logo-pulse {
+        animation: ntPulseGlow 2.2s ease-in-out infinite;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  overlay = document.createElement("div");
+  overlay.id = "nt-booking-loading-overlay";
+  overlay.setAttribute("dir", "rtl");
+  overlay.className = "fixed inset-0 z-[9999] hidden items-center justify-center bg-gradient-to-br from-slate-950 via-blue-950 to-slate-900 text-white p-6 transition-opacity duration-300";
+  overlay.innerHTML = `
+    <div class="w-full max-w-md text-center space-y-6">
+      <div class="nt-logo-pulse mx-auto w-24 h-24 rounded-3xl bg-white/10 border border-amber-400/40 backdrop-blur-md flex flex-col items-center justify-center shadow-2xl">
+        <span class="text-3xl font-black tracking-wider text-amber-400">NT</span>
+        <span class="text-[9px] font-extrabold tracking-[0.2em] text-white/90 mt-0.5">NADLANTOURS</span>
+      </div>
+
+      <div class="space-y-1">
+        <h2 class="text-xl sm:text-2xl font-black tracking-wide text-white">
+          NADLAN<span class="text-amber-400">TOURS</span>
+        </h2>
+        <p id="nt-loading-dest-label" class="text-xs sm:text-sm font-bold text-amber-200/90">
+          نجهّز تفاصيل رحلتك الآن...
+        </p>
+      </div>
+
+      <div class="relative mx-auto w-64 h-20 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center overflow-hidden">
+        <svg viewBox="0 0 240 70" class="w-full h-full">
+          <path d="M 20 50 Q 120 20 220 50" fill="none" stroke="rgba(251, 191, 36, 0.45)" stroke-width="2.5" class="nt-runway-anim" />
+          <circle cx="24" cy="50" r="4" fill="#fbbf24" />
+          <circle cx="216" cy="50" r="4" fill="#38bdf8" />
+        </svg>
+        <div class="nt-plane-anim absolute inset-0 flex items-center justify-center pointer-events-none">
+          <svg viewBox="0 0 24 24" class="w-9 h-9 text-amber-400 drop-shadow-[0_4px_10px_rgba(251,191,36,0.5)]" fill="currentColor">
+            <path d="M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z" transform="rotate(-90 12 12)"/>
+          </svg>
+        </div>
+      </div>
+
+      <div class="space-y-2.5 max-w-xs mx-auto">
+        <div class="w-full h-2 rounded-full bg-white/10 overflow-hidden p-0.5">
+          <div id="nt-loading-progress-bar" class="h-full w-1/5 rounded-full bg-gradient-to-l from-amber-400 via-yellow-300 to-sky-400 transition-all duration-300"></div>
+        </div>
+        <p id="nt-loading-step-text" class="text-xs font-extrabold text-slate-200">
+          ✈️ جاري تحميل تذاكر الطيران والفنادق...
+        </p>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  return overlay;
+}
+
+function ntShowBookingLoadingOverlay(destination = "") {
+  const overlay = ntEnsureBookingLoadingOverlay();
+  const destLabel = document.getElementById("nt-loading-dest-label");
+  const stepText = document.getElementById("nt-loading-step-text");
+  const bar = document.getElementById("nt-loading-progress-bar");
+
+  if (destLabel) {
+    destLabel.textContent = destination
+      ? `نجهّز ملف رحلتك إلى ${destination}...`
+      : "نجهّز تفاصيل رحلتك الآن...";
+  }
+  if (bar) bar.style.width = "22%";
+  if (stepText) stepText.textContent = "✈️ جاري تحميل تذاكر الطيران والفنادق...";
+
+  overlay.classList.remove("hidden", "opacity-0");
+  overlay.classList.add("flex", "opacity-100");
+
+  const steps = [
+    { pct: "48%", text: "🌤️ جاري جلب حالة الطقس لـ 5 أيام..." },
+    { pct: "74%", text: "🍽️ جاري تجهيز المطاعم الحلال والفعاليات..." },
+    { pct: "92%", text: "💱 جاري تحديث أسعار العملات والمصروف..." }
+  ];
+  let idx = 0;
+  clearInterval(ntLoadingOverlayTimer);
+  ntLoadingOverlayTimer = setInterval(() => {
+    if (idx < steps.length) {
+      if (bar) bar.style.width = steps[idx].pct;
+      if (stepText) stepText.textContent = steps[idx].text;
+      idx++;
+    }
+  }, 550);
+}
+
+function ntHideBookingLoadingOverlay() {
+  clearInterval(ntLoadingOverlayTimer);
+  const overlay = document.getElementById("nt-booking-loading-overlay");
+  const bar = document.getElementById("nt-loading-progress-bar");
+  const stepText = document.getElementById("nt-loading-step-text");
+  if (!overlay) return;
+
+  if (bar) bar.style.width = "100%";
+  if (stepText) stepText.textContent = "✅ رحلتك جاهزة بالكامل!";
+
+  setTimeout(() => {
+    overlay.classList.remove("opacity-100");
+    overlay.classList.add("opacity-0");
+    setTimeout(() => {
+      overlay.classList.add("hidden");
+      overlay.classList.remove("flex");
+    }, 280);
+  }, 220);
+}
+
+async function openBookingInCustomerPortal(bookingId) {
   const found = bookings.find((b) => b.id === bookingId);
   if (!found) return;
 
-  activeCustomerBooking = found;
-  switchPortal("customer");
-  document.getElementById("customer-login-card").classList.add("hidden");
-  document.getElementById("customer-dashboard").classList.remove("hidden");
+  ntShowBookingLoadingOverlay(found.destination || "");
 
-  renderCustomerDashboard(found);
-  renderCustomerNotesCard(found);
-  initAiChatForBooking(found);
-  fetchDestinationIntelligence(found.destination);
+  try {
+    activeCustomerBooking = found;
+    switchPortal("customer");
+    document.getElementById("customer-login-card").classList.add("hidden");
+    document.getElementById("customer-dashboard").classList.remove("hidden");
+
+    renderCustomerDashboard(found);
+    renderCustomerNotesCard(found);
+    initAiChatForBooking(found);
+
+    await Promise.race([
+      fetchDestinationIntelligence(found.destination),
+      new Promise((resolve) => setTimeout(resolve, 4500))
+    ]);
+  } finally {
+    ntHideBookingLoadingOverlay();
+  }
 }
 
 function logoutCustomerPortal() {
