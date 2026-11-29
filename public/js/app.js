@@ -3,7 +3,7 @@
 // =======================================================================
 const STORAGE_KEY = "ndl_bookings_v1";
 const DEST_CACHE_PREFIX = "ndl_dest_info_v1_";
-const GEMINI_MODEL = "gemini-3-flash-preview";
+const GEMINI_MODEL = "gemini-2.5-flash";
 const ADMIN_CODE = "NADLAN0105"; // غيّر هذا الكود إلى كود الإدارة الخاص بك
 
 const AIRPORT_TO_CITY = {
@@ -852,82 +852,6 @@ async function processExtractedFile(file, targetType) {
   }
 }
 
-
-let pendingPasteTargetType = null;
-
-function triggerPasteExtract(targetType = null) {
-  if (targetType) {
-    extractTargetType = targetType;
-    pendingPasteTargetType = targetType;
-  } else {
-    pendingPasteTargetType = null;
-  }
-  showToast(
-    targetType
-      ? "الآن اضغط Ctrl+V (أو Cmd+V) للصق صورة الاستخراج"
-      : "يمكنك لصق صورة التذكرة أو الحجز مباشرة باستخدام Ctrl+V أو Cmd+V"
-  );
-}
-
-function getPastedImageFile(clipboardData) {
-  const items = clipboardData?.items;
-  if (!items) return null;
-
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    if (item.kind === "file" && item.type && item.type.startsWith("image/")) {
-      const blob = item.getAsFile();
-      if (!blob) continue;
-      const ext = (item.type.split("/")[1] || "png").replace("+xml", "").split(";")[0];
-      return new File([blob], `pasted-booking-${Date.now()}.${ext}`, {
-        type: item.type
-      });
-    }
-  }
-  return null;
-}
-
-document.addEventListener("paste", async (event) => {
-  const adminSec = document.getElementById("admin-section");
-  const isAdminVisible = adminSec && !adminSec.classList.contains("hidden");
-  if (!isAdminVisible) return;
-
-  const activeEl = document.activeElement;
-  const isTextInput =
-    activeEl &&
-    (activeEl.tagName === "INPUT" ||
-      activeEl.tagName === "TEXTAREA" ||
-      activeEl.isContentEditable);
-
-  // السماح باللصق النصي الطبيعي داخل حقول النص، إلا إذا كان المستخدم ينتظر لصق صورة
-  const pastedFile = getPastedImageFile(event.clipboardData);
-  if (!pastedFile) return;
-  if (isTextInput && !pendingPasteTargetType) return;
-
-  event.preventDefault();
-
-  if (pendingPasteTargetType) {
-    extractTargetType = pendingPasteTargetType;
-    pendingPasteTargetType = null;
-  }
-
-  await handleExtractFileSelected({
-    target: {
-      files: [pastedFile],
-      value: ""
-    }
-  });
-});
-
-async function handleExtractFileSelected(event) {
-  const file = event.target?.files?.[0];
-  if (!file) return;
-  try {
-    await processExtractedFile(file, extractTargetType);
-  } finally {
-    event.target.value = "";
-  }
-}
 
 async function confirmPastedImageExtraction() {
   if (!pasteModalSelectedFile) {
@@ -4593,57 +4517,18 @@ async function ntFetchFiveFoursquareAttractions(city) {
     return cached.items;
   }
 
-  const queries = ["things to do", "tourist attraction", "entertainment activity park"];
-  for (const q of queries) {
-    try {
-      const res = await fetch(
-        `/api/halal-restaurants?city=${encodeURIComponent(cleanCity)}&query=${encodeURIComponent(q)}&limit=8`
-      );
-      if (!res.ok) continue;
+  try {
+    const res = await fetch(`/api/activities?city=${encodeURIComponent(cleanCity)}&limit=5`);
+    if (res.ok) {
       const payload = await res.json().catch(() => null);
-      const rawList = Array.isArray(payload?.restaurants)
-        ? payload.restaurants
-        : Array.isArray(payload?.results)
-        ? payload.results
-        : [];
-
-      const nonFood = rawList.filter((item) => !ntIsRestaurantPlace(item));
-      const pool = nonFood.length ? nonFood : rawList;
-      if (pool.length) {
-        const items = pool.slice(0, 5).map((item, idx) => {
-          const catName =
-            item.cuisine ||
-            item.category ||
-            (Array.isArray(item.categories) && item.categories[0]?.name) ||
-            item.location?.neighborhood ||
-            item.location?.locality ||
-            cleanCity;
-
-          const ratingLabel =
-            typeof item.rating === "string" && item.rating.includes("★")
-              ? item.rating
-              : normalizeFoursquareRating(item.rating);
-
-          const cleanName = String(item.name || `فعالية سياحية ${idx + 1}`).trim();
-          const addressText = String(item.address || item.location?.formatted_address || catName || cleanCity).trim();
-          const mapUrl = typeof item.mapUrl === "string" && item.mapUrl.startsWith("http")
-            ? item.mapUrl
-            : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${cleanName} ${addressText} ${cleanCity}`)}`;
-
-          return {
-            name: cleanName,
-            rating: ratingLabel,
-            area: String(catName).trim(),
-            desc: addressText,
-            mapUrl
-          };
-        });
-
-        ntAttractionsCache.set(cacheKey, { items, ts: Date.now() });
-        return items;
+      const rawList = Array.isArray(payload?.activities) ? payload.activities : [];
+      const cleanList = rawList.filter((item) => !ntIsRestaurantPlace(item)).slice(0, 5);
+      if (cleanList.length) {
+        ntAttractionsCache.set(cacheKey, { items: cleanList, ts: Date.now() });
+        return cleanList;
       }
-    } catch (_) {}
-  }
+    }
+  } catch (_) {}
 
   return ntBuildFallbackAttractions5(cleanCity);
 }
