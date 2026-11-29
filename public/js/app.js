@@ -1502,24 +1502,14 @@ function renderBookingsList() {
 function renderQuickDemoBookings() {
   const box = document.getElementById("quick-demo-bookings");
   if (!box) return;
-  if (!bookings.length) {
-    box.innerHTML = "";
-    return;
+  box.innerHTML = "";
+  box.classList.add("hidden");
+  if (box.parentElement && box.parentElement.id !== "customer-login-card") {
+    const parentText = (box.parentElement.textContent || "").trim();
+    if (parentText.includes("تجرب") || parentText.includes("سريع") || parentText.includes("دخول")) {
+      box.parentElement.classList.add("hidden");
+    }
   }
-  box.innerHTML = bookings
-    .slice(0, 4)
-    .map(
-      (b) => `
-      <button
-        type="button"
-        onclick="openBookingInCustomerPortal('${escapeHtml(b.id)}')"
-        class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-brand-100 text-slate-800 hover:text-brand-900 text-xs font-extrabold border border-slate-200 transition cursor-pointer"
-      >
-        ${escapeHtml(b.firstName)} ${escapeHtml(b.lastName)} (${escapeHtml(b.pnr)})
-      </button>
-    `
-    )
-    .join("");
 }
 
 function loginCustomerPortal() {
