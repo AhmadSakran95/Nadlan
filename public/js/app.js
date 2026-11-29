@@ -4513,21 +4513,69 @@ window.addEventListener("DOMContentLoaded", () => {
   }, 120);
 });
 
-
 // =======================================================================
-// جلب أبرز 5 فعاليات ومعالم سياحية من Foursquare (مع كاش واحتياط تلقائي)
+// عرض أفضل 4 معالم في #attractions-4-grid + إضافة أبرز 5 فعاليات تحتها مباشرة
 // =======================================================================
 const NT_ATTRACTIONS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const ntAttractionsCache = new Map();
 
+function ntNormalizeFourLandmarks(city, list) {
+  const c = String(city || "الوجهة").trim();
+  const base4 = [
+    {
+      name: `كورنيش وواجهة ${c} البحرية`,
+      area: c,
+      rating: "4.8 ★",
+      desc: "ممشى وإطلالة بحرية مناسبة للتنزه والاسترخاء.",
+      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`كورنيش ${c}`)}`
+    },
+    {
+      name: `البلدة القديمة والأسواق التاريخية في ${c}`,
+      area: c,
+      rating: "4.8 ★",
+      desc: "معالم تراثية وأسواق محلية تبرز طابع المدينة.",
+      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`البلدة القديمة ${c}`)}`
+    },
+    {
+      name: `المرتفعات ونقاط الإطلالة في ${c}`,
+      area: c,
+      rating: "4.9 ★",
+      desc: "إطلالة بانورامية مميزة لمشاهدة معالم المدينة من الأعلى.",
+      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`إطلالة بانورامية ${c}`)}`
+    },
+    {
+      name: `الحدائق والمتنزهات العامة في ${c}`,
+      area: c,
+      rating: "4.7 ★",
+      desc: "مساحات خضراء ومناطق مفتوحة مناسبة للعائلات.",
+      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`حدائق ${c}`)}`
+    }
+  ];
+
+  const srcList = Array.isArray(list) ? list : [];
+  return Array.from({ length: 4 }, (_, idx) => {
+    const raw = srcList[idx] || {};
+    const fb = base4[idx];
+    const name = String(raw.name || fb.name).trim();
+    const area = String(raw.area || fb.area || c).trim();
+    const desc = String(raw.desc || fb.desc).trim();
+    const rating = typeof raw.rating === "string" && raw.rating.trim() ? raw.rating.trim() : fb.rating;
+    const mapUrl =
+      typeof raw.mapUrl === "string" && /^https?:\/\//i.test(raw.mapUrl)
+        ? raw.mapUrl
+        : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${area} ${c}`)}`;
+    return { name, area, rating, desc, mapUrl };
+  });
+}
+
 function ntBuildFallbackAttractions5(city) {
   const c = String(city || "الوجهة").trim();
   const base = [
-    { name: `البلدة القديمة والأسواق التاريخية — ${c}`, rating: "4.8 ★", area: c, desc: `جولة واستكشاف معالم وأسواق ${c} التاريخية.` },
-    { name: `الكورنيش والواجهة البحرية — ${c}`, rating: "4.7 ★", area: c, desc: `ممشى بحري وفعالية تنزه مفتوحة في ${c}.` },
-    { name: `الحدائق والمتنزهات الطبيعية — ${c}`, rating: "4.8 ★", area: c, desc: `مساحات خضراء وفعاليات عائلية في ${c}.` },
-    { name: `نقطة الإطلالة البانورامية — ${c}`, rating: "4.9 ★", area: c, desc: `إطلالة بانورامية مميزة على معالم ${c}.` },
-    { name: `المعالم والمتاحف والأنشطة الترفيهية — ${c}`, rating: "4.7 ★", area: c, desc: `فعاليات ثقافية وترفيهية بارزة في ${c}.` }
+    { name: `جولة بحرية أو رحلة قارب — ${c}`, rating: "4.8 ★", area: c, desc: `فعالية بحرية ممتعة لاستكشاف ساحل ${c}.` },
+    { name: `فعالية سوق ليلي ومأكولات شارع — ${c}`, rating: "4.7 ★", area: c, desc: `أجواء مسائية وفعاليات محلية في ${c}.` },
+    { name: `زيارة متحف أو مركز ثقافي — ${c}`, rating: "4.8 ★", area: c, desc: `نشاط ثقافي ومعرفي مميز في ${c}.` },
+    { name: `مدينة ألعاب أو فعالية ترفيهية — ${c}`, rating: "4.7 ★", area: c, desc: `أنشطة ترفيهية مناسبة للشباب والعائلات في ${c}.` },
+    { name: `تلفريك أو جولة طبيعية — ${c}`, rating: "4.9 ★", area: c, desc: `تجربة طبيعية وإطلالة مميزة في ${c}.` }
   ];
   return base.map((item) => ({
     ...item,
@@ -4545,7 +4593,7 @@ async function ntFetchFiveFoursquareAttractions(city) {
     return cached.items;
   }
 
-  const queries = ["tourist attraction", "things to do", "park landmark museum"];
+  const queries = ["things to do", "tourist attraction", "entertainment activity park"];
   for (const q of queries) {
     try {
       const res = await fetch(
@@ -4600,11 +4648,45 @@ async function ntFetchFiveFoursquareAttractions(city) {
   return ntBuildFallbackAttractions5(cleanCity);
 }
 
-function ntRenderFiveAttractionsGrid(attractions5) {
+function ntEnsureFiveActivitiesSectionBelowFourLandmarks() {
   const attrGrid = document.getElementById("attractions-4-grid");
-  if (!attrGrid || !Array.isArray(attractions5) || !attractions5.length) return;
-  attrGrid.innerHTML = attractions5
-    .slice(0, 5)
+  if (!attrGrid) return null;
+
+  const landmarksCard = attrGrid.closest("section, div.rounded-3xl, div.bg-white") || attrGrid.parentElement;
+  if (!landmarksCard || !landmarksCard.parentElement) return null;
+
+  let activitiesSection = document.getElementById("nt-top-5-activities-section");
+  if (!activitiesSection) {
+    activitiesSection = document.createElement("div");
+    activitiesSection.id = "nt-top-5-activities-section";
+    activitiesSection.className = "mt-4 rounded-3xl bg-white border border-slate-200 p-4 sm:p-5 shadow-2xs space-y-3.5";
+    activitiesSection.innerHTML = `
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+        <div class="flex items-center gap-2">
+          <span class="w-8 h-8 rounded-2xl bg-amber-400 text-slate-950 text-sm font-black flex items-center justify-center">🎯</span>
+          <div>
+            <h3 class="text-sm sm:text-base font-black text-slate-900">أبرز 5 فعاليات سياحية</h3>
+            <p class="text-[11px] font-bold text-slate-500">أنشطة وتجارب مقترحة في الوجهة مع روابط الموقع المباشرة</p>
+          </div>
+        </div>
+        <span class="px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-black">5 فعاليات</span>
+      </div>
+      <div id="attractions-5-grid" class="grid grid-cols-1 gap-3"></div>
+    `;
+    landmarksCard.insertAdjacentElement("afterend", activitiesSection);
+  } else if (landmarksCard.nextElementSibling !== activitiesSection) {
+    landmarksCard.insertAdjacentElement("afterend", activitiesSection);
+  }
+
+  return document.getElementById("attractions-5-grid");
+}
+
+function ntRenderFourLandmarksGrid(city, attractions4) {
+  const attrGrid = document.getElementById("attractions-4-grid");
+  if (!attrGrid) return;
+  const list4 = ntNormalizeFourLandmarks(city, attractions4);
+
+  attrGrid.innerHTML = list4
     .map((a, idx) => {
       const safeName = escapeHtml(a.name || "");
       const safeDesc = escapeHtml(a.desc || "");
@@ -4632,6 +4714,42 @@ function ntRenderFiveAttractionsGrid(attractions5) {
     .join("");
 }
 
+function ntRenderFiveActivitiesGrid(city, attractions5) {
+  const targetGrid = ntEnsureFiveActivitiesSectionBelowFourLandmarks();
+  if (!targetGrid) return;
+
+  const list5 = Array.isArray(attractions5) && attractions5.length
+    ? attractions5.slice(0, 5)
+    : ntBuildFallbackAttractions5(city);
+
+  targetGrid.innerHTML = list5
+    .map((a, idx) => {
+      const safeName = escapeHtml(a.name || "");
+      const safeDesc = escapeHtml(a.desc || "");
+      const safeArea = escapeHtml(a.area || "");
+      const mapHref = a.mapUrl && /^https?:\/\//i.test(a.mapUrl)
+        ? a.mapUrl
+        : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${a.name || ""} ${city || ""}`)}`;
+      return `
+        <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-start justify-between gap-3">
+          <div class="flex items-start gap-3">
+            <span class="w-7 h-7 rounded-xl bg-amber-500 text-slate-950 text-xs font-black flex items-center justify-center shrink-0">${idx + 1}</span>
+            <div>
+              <h4 class="text-sm font-black text-slate-900">${safeName}</h4>
+              <p class="text-xs text-slate-600 mt-0.5 leading-relaxed">${safeDesc}</p>
+              ${safeArea ? `<span class="inline-block mt-1 text-[11px] font-bold text-slate-500">📍 ${safeArea}</span>` : ""}
+            </div>
+          </div>
+          <div class="flex flex-col items-end gap-1.5 shrink-0">
+            <span class="px-2.5 py-0.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-black">${escapeHtml(a.rating || "4.8 ★")}</span>
+            <a href="${escapeHtml(mapHref)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-[11px] font-black transition">🗺️ الموقع</a>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
 const _origFetchDestIntel5Attr = typeof fetchDestinationIntelligence === "function" ? fetchDestinationIntelligence : null;
 if (_origFetchDestIntel5Attr) {
   fetchDestinationIntelligence = async function(city) {
@@ -4639,27 +4757,32 @@ if (_origFetchDestIntel5Attr) {
     if (!cleanCity) return;
     NT_V3_STATE.lastCity = cleanCity;
     ntEnsureCustomerLayoutEnhancements(cleanCity, activeCustomerBooking);
+    ntEnsureFiveActivitiesSectionBelowFourLandmarks();
 
     const dots = document.getElementById("dest-loading-dots");
     if (dots) dots.classList.remove("hidden");
 
     const power = ntGetPowerSpecByCity(cleanCity);
     const liveWeather = typeof fetchWeatherFromApi === "function" ? await fetchWeatherFromApi(cleanCity) : null;
-    const [fsqHalal, fsqAttr5] = await Promise.all([
+    const [fsqHalal, fsqAttr5, aiPack] = await Promise.all([
       typeof fetchHalalRestaurantsFromFoursquare === "function" ? fetchHalalRestaurantsFromFoursquare(cleanCity) : Promise.resolve(null),
-      ntFetchFiveFoursquareAttractions(cleanCity)
+      ntFetchFiveFoursquareAttractions(cleanCity),
+      typeof ntFetchFourAiAttractions === "function" ? ntFetchFourAiAttractions(cleanCity) : Promise.resolve(null)
     ]);
 
     const finalHalalList = (fsqHalal && fsqHalal.length) ? fsqHalal : ntBuildFallbackHalalRestaurants(cleanCity);
-    const finalAttr5 = (fsqAttr5 && fsqAttr5.length) ? fsqAttr5 : ntBuildFallbackAttractions5(cleanCity);
+    const finalAttr4 = ntNormalizeFourLandmarks(cleanCity, aiPack?.attractions4);
+    const finalAttr5 = (fsqAttr5 && fsqAttr5.length) ? fsqAttr5.slice(0, 5) : ntBuildFallbackAttractions5(cleanCity);
 
     renderDestinationSections(cleanCity, {
       ...(liveWeather ? { weather5Days: liveWeather } : {}),
-      attractions4: finalAttr5,
+      attractions4: finalAttr4,
+      attractions5: finalAttr5,
       halalRestaurants5: finalHalalList,
-      power
+      power: aiPack?.power || power
     });
-    ntRenderFiveAttractionsGrid(finalAttr5);
+    ntRenderFourLandmarksGrid(cleanCity, finalAttr4);
+    ntRenderFiveActivitiesGrid(cleanCity, finalAttr5);
 
     if (dots) dots.classList.add("hidden");
   };
@@ -4669,12 +4792,14 @@ const _origRenderDestSections5Attr = typeof renderDestinationSections === "funct
 if (_origRenderDestSections5Attr) {
   renderDestinationSections = function(city, data) {
     const safeData = Object.assign({}, data || {});
-    if (Array.isArray(safeData.attractions4) && safeData.attractions4.length) {
-      safeData.attractions4 = safeData.attractions4.slice(0, 5);
-    }
+    const list4 = ntNormalizeFourLandmarks(city, safeData.attractions4);
+    const list5 = Array.isArray(safeData.attractions5) && safeData.attractions5.length
+      ? safeData.attractions5.slice(0, 5)
+      : ntBuildFallbackAttractions5(city);
+
+    safeData.attractions4 = list4;
     _origRenderDestSections5Attr.call(this, city, safeData);
-    if (Array.isArray(safeData.attractions4) && safeData.attractions4.length) {
-      ntRenderFiveAttractionsGrid(safeData.attractions4);
-    }
+    ntRenderFourLandmarksGrid(city, list4);
+    ntRenderFiveActivitiesGrid(city, list5);
   };
 }
