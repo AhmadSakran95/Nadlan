@@ -4,7 +4,7 @@ const { Pool } = require("pg");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const GEMINI_MODEL = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite")
+const GEMINI_MODEL = (process.env.GEMINI_MODEL || "gemini-2.5-flash")
   .replace(/^models\//, "")
   .trim();
 const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
@@ -332,6 +332,117 @@ app.get("/api/halal-restaurants", async (req, res) => {
   } catch (error) {
     console.error("Halal restaurants route error:", error);
     return res.status(500).json({ error: "حدث خطأ أثناء جلب المطاعم الحلال." });
+  }
+});
+
+
+const activitiesCache = new Map();
+const ACTIVITIES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+app.get("/api/activities", async (req, res) => {
+  try {
+    const city = String(req.query.city || "").trim();
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5, 1), 5);
+    if (!city) {
+      return res.status(400).json({ error: "يرجى تحديد اسم المدينة (city)." });
+    }
+
+    const cacheKey = `${city.toLowerCase()}__${limit}`;
+    const cached = activitiesCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < ACTIVITIES_CACHE_TTL_MS) {
+      return res.json({ ok: true, cached: true, activities: cached.activities });
+    }
+
+    const geminiKey = process.env.GEMINI_API_KEY;
+    const groqKey = process.env.GROQ_API_KEY;
+
+    const prompt = `اقترح أبرز ${limit} فعاليات وأنشطة سياحية وترفيهية حقيقية في مدينة "${city}".
+شروط صارمة:
+1. ممنوع تماماً اقتراح أي مطاعم، مقاهي، كافيهات، أسواق طعام، أو تجارب تذوق.
+2. ركّز على: الجولات الترفيهية، الرحلات البحرية أو السفاري، المتاحف، العروض الحية، والأنشطة والمغامرات.
+أعد النتيجة بصيغة JSON فقط بدون أي شرح إضافي بالشكل التالي:
+{
+  "activities": [
+    { "name": "اسم الفعالية", "rating": "4.8 ★", "area": "المنطقة أو نوع النشاط", "desc": "وصف مختصر مفيد بالعربية" }
+  ]
+}`;
+
+    const geminiBody = {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
+    };
+
+    let rawText = "";
+    if (geminiKey) {
+      try {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+        const gRes = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(geminiBody)
+        });
+        const gData = await gRes.json().catch(() => ({}));
+        if (gRes.ok) {
+          rawText = gData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        }
+      } catch (_) {}
+    }
+
+    if (!rawText && groqKey) {
+      const groqRes = await callGroqFallback(geminiBody, groqKey);
+      if (groqRes.ok) {
+        rawText = groqRes.geminiFormatted?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      }
+    }
+
+    const bannedWords = ["مطعم", "مقهى", "كافيه", "مأكولات", "طعام", "عشاء", "غداء", "restaurant", "cafe", "coffee", "halal", "dining"];
+    let activities = [];
+
+    if (rawText) {
+      try {
+        const cleaned = rawText.replace(/```json|```/gi, "").trim();
+        const parsed = JSON.parse(cleaned);
+        const list = Array.isArray(parsed?.activities) ? parsed.activities : [];
+        activities = list
+          .filter((item) => {
+            const text = `${item?.name || ""} ${item?.area || ""} ${item?.desc || ""}`.toLowerCase();
+            return !bannedWords.some((w) => text.includes(w));
+          })
+          .slice(0, limit)
+          .map((item, idx) => {
+            const name = String(item?.name || `فعالية سياحية ${idx + 1}`).trim();
+            const area = String(item?.area || city).trim();
+            const desc = String(item?.desc || `نشاط سياحي وترفيهي مميز في ${city}`).trim();
+            return {
+              name,
+              rating: String(item?.rating || "4.8 ★").trim(),
+              area,
+              desc,
+              mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${area} ${city}`)}`
+            };
+          });
+      } catch (_) {}
+    }
+
+    if (!activities.length) {
+      const defaults = [
+        { name: `رحلة بحرية أو قارب في ${city}`, rating: "4.8 ★", area: "الواجهة البحرية", desc: "جولة بحرية ممتعة لاستكشاف الساحل والمعالم القريبة." },
+        { name: `جولة في البلدة القديمة والأحياء التاريخية في ${city}`, rating: "4.8 ★", area: "وسط المدينة", desc: "استكشاف الطابع المعماري والثقافي للمدينة." },
+        { name: `زيارة أبرز المتاحف والمعارض في ${city}`, rating: "4.7 ★", area: "المراكز الثقافية", desc: "تجربة ثقافية وفنية غنية تناسب مختلف الأعمار." },
+        { name: `صعود أعلى نقطة إطلالة بانورامية في ${city}`, rating: "4.9 ★", area: "المرتفعات", desc: "مشاهدة بانورامية شاملة لمعالم المدينة." },
+        { name: `نزهة في الحدائق والمتنزهات المفتوحة في ${city}`, rating: "4.7 ★", area: "الحدائق العامة", desc: "مساحات خضراء وأنشطة خارجية مريحة." }
+      ];
+      activities = defaults.slice(0, limit).map((item) => ({
+        ...item,
+        mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${item.name} ${city}`)}`
+      }));
+    }
+
+    activitiesCache.set(cacheKey, { ts: Date.now(), activities });
+    return res.json({ ok: true, cached: false, activities });
+  } catch (error) {
+    console.error("Activities API error:", error);
+    return res.status(500).json({ error: "حدث خطأ أثناء جلب الفعاليات السياحية." });
   }
 });
 
