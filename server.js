@@ -359,101 +359,10 @@ app.get("/api/halal-restaurants", async (req, res) => {
 const activitiesCache = new Map();
 const ACTIVITIES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
-
-// =======================================================================
-// PredictHQ Events API Integration for /api/activities
-// =======================================================================
-const PREDICTHQ_API_TOKEN = (process.env.PREDICTHQ_API_TOKEN || "").trim();
-
-function mapPredictHqCategoryToArabic(category, title, desc) {
-  const txt = `${category || ""} ${title || ""} ${desc || ""}`.toLowerCase();
-  if (/concert|music|festival|performing-arts|live/.test(txt)) return "حفلات ومهرجانات";
-  if (/sports/.test(txt)) return "فعاليات رياضية";
-  if (/conferences|expos/.test(txt)) return "معارض ومؤتمرات";
-  if (/community/.test(txt)) return "فعاليات مجتمعية";
-  if (category) return String(category).replace(/-/g, " ");
-  return "فعالية سياحية";
-}
-
-function isPredictHqRestaurantEvent(ev) {
-  const txt = `${ev?.title || ""} ${ev?.description || ""} ${ev?.category || ""} ${(ev?.labels || []).join(" ")}`.toLowerCase();
-  return /restaurant|cafe|coffee|food|dining|halal|مطعم|مقهى|كافيه|طعام|مأكولات/.test(txt);
-}
-
-async function fetchActivitiesFromPredictHq(city, limit = 5) {
-  if (!PREDICTHQ_API_TOKEN) return null;
-
-  const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=en&format=json`;
-  const geoRes = await fetch(geoUrl);
-  const geoData = await geoRes.json().catch(() => ({}));
-  const place = geoData?.results?.[0];
-
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const futureDate = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString().slice(0, 10);
-
-  const url = new URL("https://api.predicthq.com/v1/events/");
-  url.searchParams.set("active.gte", todayStr);
-  url.searchParams.set("active.lte", futureDate);
-  url.searchParams.set("sort", "rank");
-  url.searchParams.set("limit", String(Math.min(limit * 3, 20)));
-  url.searchParams.set("category", "concerts,festivals,performing-arts,sports,expos,community");
-
-  if (place && typeof place.latitude === "number" && typeof place.longitude === "number") {
-    url.searchParams.set("within", `25km@${place.latitude},${place.longitude}`);
-  } else {
-    url.searchParams.set("q", city);
-  }
-
-  const resp = await fetch(url.toString(), {
-    headers: {
-      Authorization: `Bearer ${PREDICTHQ_API_TOKEN}`,
-      Accept: "application/json"
-    }
-  });
-
-  if (!resp.ok) {
-    const errText = await resp.text().catch(() => "");
-    throw new Error(`PredictHQ HTTP ${resp.status}: ${errText.slice(0, 160)}`);
-  }
-
-  const data = await resp.json().catch(() => ({}));
-  const rawEvents = Array.isArray(data?.results) ? data.results : [];
-
-  const filtered = rawEvents
-    .filter((ev) => ev && ev.title && !isPredictHqRestaurantEvent(ev))
-    .slice(0, limit)
-    .map((ev, idx) => {
-      const name = String(ev.title || `فعالية في ${city} ${idx + 1}`).trim();
-      const startDate = ev.start ? String(ev.start).slice(0, 10) : "";
-      const catLabel = mapPredictHqCategoryToArabic(ev.category, ev.title, ev.description);
-      const area = startDate ? `${catLabel} • ${startDate}` : catLabel;
-      const desc =
-        String(ev.description || "").trim().slice(0, 140) ||
-        `فعالية (${catLabel}) مدرجة في جدول الفعاليات في ${city}${startDate ? ` بتاريخ ${startDate}` : ""}.`;
-      const coords = Array.isArray(ev?.geo?.geometry?.coordinates) ? ev.geo.geometry.coordinates : null;
-      const mapUrl =
-        coords && coords.length >= 2 && typeof coords[1] === "number" && typeof coords[0] === "number"
-          ? `https://www.google.com/maps/search/?api=1&query=${coords[1]},${coords[0]}`
-          : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${city}`)}`;
-
-      const rankVal = typeof ev.rank === "number" ? Math.min(4.9, Math.max(4.4, 4.4 + (ev.rank / 100) * 0.5)).toFixed(1) : "4.8";
-      return {
-        name,
-        rating: `${rankVal} ★`,
-        area,
-        desc,
-        source: "predicthq",
-        mapUrl
-      };
-    });
-
-  return filtered;
-}
-
 app.get("/api/activities", async (req, res) => {
   try {
     const city = String(req.query.city || "").trim();
-    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5, 1), 10);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5, 1), 5);
     if (!city) {
       return res.status(400).json({ error: "يرجى تحديد اسم المدينة (city)." });
     }
@@ -461,21 +370,10 @@ app.get("/api/activities", async (req, res) => {
     const cacheKey = `${city.toLowerCase()}__${limit}`;
     const cached = activitiesCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < ACTIVITIES_CACHE_TTL_MS) {
-      return res.json({ ok: true, cached: true, source: cached.source || "cache", activities: cached.activities });
+      return res.json({ ok: true, cached: true, activities: cached.activities });
     }
 
-    if (PREDICTHQ_API_TOKEN) {
-      try {
-        const phqActivities = await fetchActivitiesFromPredictHq(city, limit);
-        if (Array.isArray(phqActivities) && phqActivities.length > 0) {
-          activitiesCache.set(cacheKey, { ts: Date.now(), source: "predicthq", activities: phqActivities });
-          return res.json({ ok: true, cached: false, source: "predicthq", activities: phqActivities });
-        }
-      } catch (phqErr) {
-        console.warn("PredictHQ fetch failed, falling back:", phqErr.message);
-      }
-    }
-
+    const geminiKey = process.env.GEMINI_API_KEY;
     const groqKey = process.env.GROQ_API_KEY;
 
     const prompt = `اقترح أبرز ${limit} فعاليات وأنشطة سياحية وترفيهية حقيقية في مدينة "${city}".
