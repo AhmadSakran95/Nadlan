@@ -5460,10 +5460,14 @@ async function ntFetchDestinationPlaces(city, limit = 9) {
   try {
     const res = await fetch(`/api/activities?city=${encodeURIComponent(cleanCity)}&limit=${limit}`);
     const payload = await res.json().catch(() => null);
-    if (!res.ok) { console.warn("Destination places API:", payload?.error || res.status); return { attractions: [], activities: [], events: [] }; }
+    if (!res.ok) {
+      const message = payload?.details?.openStreetMap || payload?.error || `HTTP ${res.status}`;
+      console.warn("Destination places API:", message, payload?.details || "");
+      return { attractions: [], activities: [], events: [], error: message, diagnostics: payload?.details || null };
+    }
     const attractions = (Array.isArray(payload?.attractions) ? payload.attractions : []).filter((item) => item && item.name && !ntIsRestaurantPlace(item));
     const activities = (Array.isArray(payload?.activities) ? payload.activities : []).filter((item) => item && item.name && !ntIsRestaurantPlace(item));
-    const result = { attractions, activities, events: Array.isArray(payload?.events) ? payload.events : [], sources: payload?.sources || {} };
+    const result = { attractions, activities, events: Array.isArray(payload?.events) ? payload.events : [], sources: payload?.sources || {}, error: payload?.openStreetMapError || null, diagnostics: payload?.diagnostics || null };
     ntAttractionsCache.set(cacheKey, { items: result, ts: Date.now() });
     return result;
   } catch (error) {
@@ -5498,7 +5502,7 @@ function ntEnsureFiveActivitiesSectionBelowFourLandmarks() {
             <p class="text-[11px] font-bold text-slate-500">فعاليات معلنة وتجارب سياحية مسجلة مع روابط مباشرة</p>
           </div>
         </div>
-        <span class="px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-black">5 فعاليات</span>
+        <span class="px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-black">أنشطة من الخريطة</span>
       </div>
       <div id="attractions-5-grid" class="grid grid-cols-1 gap-3"></div>
     `;
@@ -5550,7 +5554,7 @@ function ntRenderFiveActivitiesGrid(city, attractions5) {
   const list5 = Array.isArray(attractions5) ? attractions5.slice(0, 5) : [];
 
   if (!list5.length) {
-    targetGrid.innerHTML = `<p class="text-xs text-slate-500 text-center py-4">لا توجد أماكن أو فعاليات متاحة حالياً لهذه المدينة.</p>`;
+    targetGrid.innerHTML = `<p class="text-xs text-slate-500 text-center py-4">لا توجد أنشطة إضافية مسجلة حالياً لهذه المدينة. ${city ? `جرّب البحث باسم المدينة بالإنجليزية.` : ""}</p>`;
     return;
   }
 
