@@ -259,7 +259,7 @@ async function loadBookings() {
   } catch (err) {
     bookings = [];
     console.error("Bookings database load failed:", err);
-    showToast("تعذر تحميل الحجوزات من قاعدة البيانات. تأكدي من ربط PostgreSQL في Railway.");
+    showToast("تعذر تحميل الحجوزات من قاعدة البيانات. تأكد من ربط PostgreSQL في Railway.");
   }
 }
 
@@ -2551,18 +2551,7 @@ function renderCustomerDashboard(booking) {
   renderCheckinAlertBanner(booking);
   renderCustomerNotesCard(booking);
 
-  const notesCard = document.getElementById("customer-notes-card");
-  const notesTextEl = document.getElementById("customer-notes-text");
-  if (notesCard && notesTextEl) {
-    const cleanNotes = String(booking.notes || "").trim();
-    if (cleanNotes) {
-      notesTextEl.textContent = cleanNotes;
-      notesCard.classList.remove("hidden");
-    } else {
-      notesTextEl.textContent = "";
-      notesCard.classList.add("hidden");
-    }
-  }
+
 
   const stagesList = document.getElementById("customer-stages-list");
   const countEl = document.getElementById("customer-stages-count");
@@ -4646,7 +4635,6 @@ function ntRenderFourAiAttractionsGrid(attractions4) {
           <div class="flex flex-col items-end gap-1.5 shrink-0">
             <span class="px-2.5 py-0.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-black">${escapeHtml(a.rating || "بدون تقييم")}</span>
             <a href="${escapeHtml(mapHref)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-[11px] font-black transition">🗺️ الموقع</a>
-            ${eventHref ? `<a href="${escapeHtml(eventHref)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-xl bg-amber-500 text-slate-950 text-[11px] font-black">🎟️ التذاكر</a>` : ""}
           </div>
         </div>
       `;
@@ -5070,7 +5058,7 @@ if (_origFetchDestIntelV3) {
       const liveWeather = typeof fetchWeatherFromApi === "function" ? await fetchWeatherFromApi(cleanCity) : null;
       const fsqHalal = typeof fetchHalalRestaurantsFromFoursquare === "function" ? await fetchHalalRestaurantsFromFoursquare(cleanCity) : null;
       const aiPack = await ntFetchFourAiAttractions(cleanCity);
-      const finalHalalList = (fsqHalal && fsqHalal.length) ? fsqHalal : ntBuildFallbackHalalRestaurants(cleanCity);
+      const finalHalalList = (fsqHalal && fsqHalal.length) ? fsqHalal : [];
 
       renderDestinationSections(cleanCity, {
         ...(liveWeather ? { weather5Days: liveWeather } : {}),
@@ -5083,7 +5071,7 @@ if (_origFetchDestIntelV3) {
       const aiPack = await ntFetchFourAiAttractions(cleanCity);
       renderDestinationSections(cleanCity, {
         attractions4: aiPack.attractions4,
-        halalRestaurants5: ntBuildFallbackHalalRestaurants(cleanCity),
+        halalRestaurants5: [],
         power: aiPack.power
       });
       ntRenderFourAiAttractionsGrid(aiPack.attractions4);
