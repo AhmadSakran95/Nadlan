@@ -1,5 +1,6 @@
 const express = require("express");
 const path = require("path");
+const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const app = express();
@@ -9,6 +10,7 @@ const GEMINI_MODEL = (process.env.GEMINI_MODEL || "gemini-2.5-flash")
   .trim();
 const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
 const GROQ_VISION_MODEL = process.env.GROQ_VISION_MODEL || "meta-llama/llama-4-scout-17b-16e-instruct";
+const AUTH_SECRET = process.env.AUTH_SECRET || crypto.createHash("sha256").update(process.env.DATABASE_URL || "nadlantours-secret-2026").digest("hex");
 
 app.use(express.json({ limit: "8mb" }));
 app.use(express.static(path.join(__dirname, "public")));
@@ -25,7 +27,7 @@ const pool = process.env.DATABASE_URL
 
 let databaseReady;
 async function ensureDatabase() {
-  if (!pool) throw new Error("DATABASE_URL غير مضبوط. اربطي خدمة PostgreSQL مع التطبيق في Railway.");
+  if (!pool) throw new Error("DATABASE_URL غير مضبوط. اربط خدمة PostgreSQL مع التطبيق في Railway.");
   if (!databaseReady) {
     databaseReady = pool.query(`
       CREATE TABLE IF NOT EXISTS bookings (
@@ -41,10 +43,13 @@ async function ensureDatabase() {
         id TEXT PRIMARY KEY,
         username TEXT UNIQUE NOT NULL,
         display_name TEXT NOT NULL,
-        role TEXT NOT NULL DEFAULT 'مدير / موظف',
+        role TEXT NOT NULL DEFAULT 'staff',
         password_hash TEXT NOT NULL,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+
+      ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
     `).catch((error) => {
       databaseReady = null;
       throw error;
@@ -53,8 +58,92 @@ async function ensureDatabase() {
   await databaseReady;
 }
 
+function normalizeRole(role) {
+  const r = String(role || "staff").trim().toLowerCase();
+  if (r === "admin" || r === "superadmin" || r === "مدير" || r === "مدير النظام" || r === "مدير نظام") return "admin";
+  if (r === "viewer" || r === "مشاهد") return "viewer";
+  return "staff";
+}
+
+function signAuthToken(payloadObj) {
+  const payloadB64 = Buffer.from(JSON.stringify(payloadObj)).toString("base64url");
+  const sig = crypto.createHmac("sha256", AUTH_SECRET).update(payloadB64).digest("base64url");
+  return `${payloadB64}.${sig}`;
+}
+
+function verifyAuthToken(token) {
+  if (!token || typeof token !== "string" || !token.includes(".")) return null;
+  const [payloadB64, sig] = token.split(".");
+  if (!payloadB64 || !sig) return null;
+  const expectedSig = crypto.createHmac("sha256", AUTH_SECRET).update(payloadB64).digest("base64url");
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    if (!parsed || !parsed.id || !parsed.exp || Date.now() > Number(parsed.exp)) return null;
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function resolveRequestAuth(req) {
+  const authHeader = String(req.headers.authorization || "");
+  if (!authHeader.toLowerCase().startsWith("bearer ")) return null;
+  const token = authHeader.slice(7).trim();
+  const claims = verifyAuthToken(token);
+  if (!claims) return null;
+  await ensureDefaultAdminAccount();
+  const res = await pool.query(
+    "SELECT id, username, display_name, role, is_active FROM admin_users WHERE id = $1 LIMIT 1",
+    [claims.id]
+  );
+  const row = res.rows[0];
+  if (!row || row.is_active === false) return null;
+  return {
+    id: row.id,
+    username: row.username,
+    displayName: row.display_name,
+    role: normalizeRole(row.role),
+    isActive: row.is_active !== false
+  };
+}
+
+async function requireStaffOrAdmin(req, res, next) {
+  try {
+    const user = await resolveRequestAuth(req);
+    if (!user) {
+      return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً." });
+    }
+    if (user.role === "viewer") {
+      return res.status(403).json({ error: "صلاحية حسابك الحالية (مشاهد) تسمح بالعرض فقط." });
+    }
+    req.authUser = user;
+    return next();
+  } catch (err) {
+    return res.status(500).json({ error: "تعذر التحقق من الصلاحيات." });
+  }
+}
+
+async function requireAdminRole(req, res, next) {
+  try {
+    const user = await resolveRequestAuth(req);
+    if (!user) {
+      return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً." });
+    }
+    if (user.role !== "admin") {
+      return res.status(403).json({ error: "هذا الإجراء متاح لمدير النظام فقط." });
+    }
+    req.authUser = user;
+    return next();
+  } catch (err) {
+    return res.status(500).json({ error: "تعذر التحقق من صلاحية المدير." });
+  }
+}
+
 const weatherCache = new Map();
-const WEATHER_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // ساعتان
+const WEATHER_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
 
 function mapWeatherCodeToArabic(code) {
   if (code === 0) return "صافٍ";
@@ -81,7 +170,6 @@ app.get("/api/weather", async (req, res) => {
       return res.json({ ok: true, cached: true, ...cached.data });
     }
 
-    // 1) تحويل اسم المدينة إلى إحداثيات (خط عرض وطول)
     const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=ar&format=json`;
     const geoRes = await fetch(geoUrl);
     const geoData = await geoRes.json().catch(() => ({}));
@@ -91,7 +179,6 @@ app.get("/api/weather", async (req, res) => {
       return res.status(404).json({ error: `لم يتم العثور على مدينة باسم "${city}".` });
     }
 
-    // 2) جلب توقعات الطقس لـ 5 أيام
     const forecastUrl =
       `https://api.open-meteo.com/v1/forecast` +
       `?latitude=${place.latitude}` +
@@ -133,7 +220,7 @@ app.get("/api/weather", async (req, res) => {
 });
 
 const ratesCache = new Map();
-const RATES_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 ساعات
+const RATES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 app.get("/api/rates", async (req, res) => {
   try {
@@ -171,7 +258,7 @@ app.get("/api/rates", async (req, res) => {
 });
 
 const halalCache = new Map();
-const HALAL_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 ساعات
+const HALAL_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 function parseJsonLoose(rawText) {
   if (!rawText) return null;
@@ -192,15 +279,14 @@ async function fetchHalalRestaurantsFromAI(city, limit, mode = "halal", query = 
 
   const isArabicMode = mode === "arabic" || /arabic|عربي|عربية/i.test(query);
   const prompt = isArabicMode
-    ? `أعطني أسماء مطاعم عربية حقيقية في مدينة "${city}" فقط (شامي، لبناني، سوري، فلسطيني، مصري، يمني، مغربي، عراقي). لا تخترع أسماء. أعد JSON فقط: {"restaurants":[{"name":"اسم المطعم","rating":"غير متوفر","cuisine":"نوع المطبخ","address":"المنطقة أو العنوان","isArabic":true}]} عدد النتائج حتى ${limit}. إذا لم تكن متأكداً من وجود مطعم، لا تدرجه.`
-    : `أعطني أسماء مطاعم حلال حقيقية في مدينة "${city}" فقط. لا تخترع أسماء ولا تدّعِ أن الحلال مؤكد إذا لم يكن موثقاً. أعد JSON فقط: {"restaurants":[{"name":"اسم المطعم","rating":"غير متوفر","cuisine":"نوع المطبخ","address":"المنطقة أو العنوان","isArabic":false}]} عدد النتائج حتى ${limit}. إذا لم تكن متأكداً من وجود مطعم، لا تدرجه.`;
+    ? `أعطني أسماء مطاعم عربية حقيقية ومفتوحة في مدينة "${city}" فقط (شامي، لبناني، سوري، فلسطيني، مصري، يمني، مغربي، عراقي). لا تخترع أسماء ولا تدرج مطاعم مغلقة نهائياً. أعد JSON فقط: {"restaurants":[{"name":"اسم المطعم","rating":"غير متوفر","cuisine":"نوع المطبخ","address":"المنطقة أو العنوان","isArabic":true}]} عدد النتائج حتى ${limit}. إذا لم تكن متأكداً من وجود مطعم، لا تدرجه.`
+    : `أعطني أسماء مطاعم حلال حقيقية ومفتوحة في مدينة "${city}" فقط. لا تخترع أسماء ولا تدرج مطاعم مغلقة نهائياً ولا تدّعِ أن الحلال مؤكد إذا لم يكن موثقاً. أعد JSON فقط: {"restaurants":[{"name":"اسم المطعم","rating":"غير متوفر","cuisine":"نوع المطبخ","address":"المنطقة أو العنوان","isArabic":false}]} عدد النتائج حتى ${limit}. إذا لم تكن متأكداً من وجود مطعم، لا تدرجه.`;
 
   const geminiBody = {
     contents: [{ role: "user", parts: [{ text: prompt }] }],
     generationConfig: { responseMimeType: "application/json", temperature: 0.1 }
   };
 
-  // ترتيب الأولوية المطلوب: Groq ثم Gemini ثم Foursquare (يتم استدعاء Foursquare في المسار).
   if (groqKey) {
     try {
       const groqRes = await callGroqFallback(geminiBody, groqKey);
@@ -266,7 +352,6 @@ app.get("/api/halal-restaurants", async (req, res) => {
       return res.json({ ok: true, cached: true, source: cached.source, restaurants: cached.restaurants });
     }
 
-    // 1) Groq  2) Gemini  3) Foursquare
     const aiRestaurants = await fetchHalalRestaurantsFromAI(city, limit, mode, query);
     if (aiRestaurants?.length) {
       halalCache.set(cacheKey, { ts: Date.now(), source: "groq_or_gemini", restaurants: aiRestaurants });
@@ -325,7 +410,6 @@ app.get("/api/halal-restaurants", async (req, res) => {
 const activitiesCache = new Map();
 const ACTIVITIES_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 
-// Geocode city names with Open-Meteo (free, no API key), then query OpenStreetMap.
 async function geocodeActivityCity(city) {
   const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=5&language=en&format=json`;
   const response = await fetch(url, { headers: { Accept: "application/json" } });
@@ -378,9 +462,8 @@ async function fetchOpenStreetMapActivities(city, limit) {
     return { activities: [], error: "خدمة تحديد المواقع أعادت إحداثيات غير صالحة." };
   }
 
-  // Search a wider 25 km radius and include common OSM tags used for visitor attractions.
   const radius = 25000;
-  const query = `[out:json][timeout:35];(nwr(around:${radius},${lat},${lon})[tourism];nwr(around:${radius},${lat},${lon})[historic];nwr(around:${radius},${lat},${lon})[leisure~"^(park|nature_reserve|garden|water_park|amusement_arcade|sports_centre|stadium)$"];nwr(around:${radius},${lat},${lon})[amenity~"^(arts_centre|planetarium|theatre|cinema|aquarium|zoo)$"];);out center tags;`;
+  const query = `[out:json][timeout:15];(nwr(around:${radius},${lat},${lon})[tourism];nwr(around:${radius},${lat},${lon})[historic];nwr(around:${radius},${lat},${lon})[leisure~"^(park|nature_reserve|garden|water_park|amusement_arcade|sports_centre|stadium)$"];nwr(around:${radius},${lat},${lon})[amenity~"^(arts_centre|planetarium|theatre|cinema|aquarium|zoo)$"];);out center tags;`;
   const endpoints = [
     "https://overpass-api.de/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
@@ -390,7 +473,7 @@ async function fetchOpenStreetMapActivities(city, limit) {
   for (const endpoint of endpoints) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 45000);
+      const timeout = setTimeout(() => controller.abort(), 16000);
       let response;
       try {
         response = await fetch(endpoint, {
@@ -409,7 +492,6 @@ async function fetchOpenStreetMapActivities(city, limit) {
       if (!response.ok) {
         const body = await response.text().catch(() => "");
         lastError = new Error(`Overpass ${new URL(endpoint).host} HTTP ${response.status}${body ? `: ${body.slice(0, 180)}` : ""}`);
-        if ([400, 429, 502, 503, 504].includes(response.status)) continue;
         continue;
       }
       const data = await response.json().catch(() => ({}));
@@ -502,7 +584,6 @@ app.get("/api/activities", async (req, res) => {
     ]);
     const attractions = osmResult.activities || [];
     const events = ticketmasterResult.events || [];
-    // Activities section: real upcoming events first, then additional mapped OSM experiences.
     const activities = [
       ...events,
       ...attractions.filter((item) => !attractions.slice(0, 4).some((top) => top.id === item.id))
@@ -534,8 +615,6 @@ app.get("/api/activities", async (req, res) => {
   }
 });
 
-const crypto = require("crypto");
-
 function hashAdminPassword(password) {
   const salt = crypto.randomBytes(16).toString("hex");
   const derived = crypto.scryptSync(String(password || ""), salt, 64).toString("hex");
@@ -559,15 +638,26 @@ async function ensureDefaultAdminAccount() {
     const defaultPass = process.env.ADMIN_PASSWORD || "Nadlan@2026";
     const defaultName = process.env.ADMIN_DISPLAY_NAME || "المدير العام";
     await pool.query(
-      `INSERT INTO admin_users (id, username, display_name, role, password_hash)
-       VALUES ($1, $2, $3, 'مدير النظام', $4)
+      `INSERT INTO admin_users (id, username, display_name, role, password_hash, is_active)
+       VALUES ($1, $2, $3, 'admin', $4, TRUE)
        ON CONFLICT (username) DO NOTHING`,
       ["usr-admin-root", defaultUser, defaultName, hashAdminPassword(defaultPass)]
     );
   }
 }
 
-app.post("/api/auth/login", async (req, res) => {
+function formatUserRow(r) {
+  return {
+    id: r.id,
+    username: r.username,
+    displayName: r.display_name,
+    role: normalizeRole(r.role),
+    isActive: r.is_active !== false,
+    createdAt: r.created_at
+  };
+}
+
+async function handleLogin(req, res) {
   try {
     await ensureDefaultAdminAccount();
     const username = String(req.body?.username || "").trim().toLowerCase();
@@ -576,57 +666,115 @@ app.post("/api/auth/login", async (req, res) => {
       return res.status(400).json({ error: "يرجى إدخال اسم المستخدم وكلمة المرور." });
     }
     const result = await pool.query(
-      "SELECT id, username, display_name, role, password_hash FROM admin_users WHERE LOWER(username) = $1 LIMIT 1",
+      "SELECT id, username, display_name, role, password_hash, is_active FROM admin_users WHERE LOWER(username) = $1 LIMIT 1",
       [username]
     );
     const userRow = result.rows[0];
     if (!userRow || !verifyAdminPassword(password, userRow.password_hash)) {
       return res.status(401).json({ error: "اسم المستخدم أو كلمة المرور غير صحيحة." });
     }
-    return res.json({
-      ok: true,
-      user: {
-        id: userRow.id,
-        username: userRow.username,
-        displayName: userRow.display_name,
-        role: userRow.role
-      }
+    if (userRow.is_active === false) {
+      return res.status(403).json({ error: "هذا الحساب معطّل حالياً." });
+    }
+    const userObj = formatUserRow(userRow);
+    const token = signAuthToken({
+      id: userObj.id,
+      username: userObj.username,
+      role: userObj.role,
+      exp: Date.now() + 7 * 24 * 60 * 60 * 1000
     });
+    return res.json({ ok: true, token, user: userObj });
   } catch (error) {
     console.error("Login error:", error);
     return res.status(500).json({ error: "حدث خطأ أثناء تسجيل الدخول." });
   }
-});
+}
 
-app.get("/api/users", async (_req, res) => {
+async function handleUpdateCurrentProfile(req, res) {
+  try {
+    await ensureDefaultAdminAccount();
+    const authUser = req.authUser;
+    if (!authUser) {
+      return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً." });
+    }
+    const currentRes = await pool.query(
+      "SELECT id, username, display_name, role, password_hash, is_active FROM admin_users WHERE id = $1 LIMIT 1",
+      [authUser.id]
+    );
+    const currentRow = currentRes.rows[0];
+    if (!currentRow) {
+      return res.status(404).json({ error: "الحساب غير موجود." });
+    }
+
+    const nextUsername = String(req.body?.username || currentRow.username).trim().toLowerCase();
+    const nextDisplayName = String(req.body?.displayName || req.body?.fullName || currentRow.display_name).trim();
+    const currentPassword = String(req.body?.currentPassword || "");
+    const nextPassword = String(req.body?.newPassword || req.body?.password || "");
+
+    if (!nextUsername || nextUsername.length < 3) {
+      return res.status(400).json({ error: "اسم المستخدم يجب أن يكون 3 أحرف على الأقل." });
+    }
+
+    if (nextPassword) {
+      if (nextPassword.length < 4) {
+        return res.status(400).json({ error: "كلمة المرور الجديدة يجب أن تكون 4 أحرف على الأقل." });
+      }
+      if (currentPassword && !verifyAdminPassword(currentPassword, currentRow.password_hash)) {
+        return res.status(401).json({ error: "كلمة المرور الحالية غير صحيحة." });
+      }
+    }
+
+    const dup = await pool.query(
+      "SELECT id FROM admin_users WHERE LOWER(username) = $1 AND id <> $2 LIMIT 1",
+      [nextUsername, currentRow.id]
+    );
+    if (dup.rowCount > 0) {
+      return res.status(409).json({ error: "اسم المستخدم مستخدم مسبقاً." });
+    }
+
+    const nextHash = nextPassword ? hashAdminPassword(nextPassword) : currentRow.password_hash;
+    const updRes = await pool.query(
+      `UPDATE admin_users
+       SET username = $1, display_name = $2, password_hash = $3
+       WHERE id = $4
+       RETURNING id, username, display_name, role, is_active, created_at`,
+      [nextUsername, nextDisplayName || nextUsername, nextHash, currentRow.id]
+    );
+    const updatedUser = formatUserRow(updRes.rows[0]);
+    const token = signAuthToken({
+      id: updatedUser.id,
+      username: updatedUser.username,
+      role: updatedUser.role,
+      exp: Date.now() + 7 * 24 * 60 * 60 * 1000
+    });
+    return res.json({ ok: true, token, user: updatedUser });
+  } catch (error) {
+    console.error("Update profile error:", error);
+    return res.status(500).json({ error: "تعذر تحديث بيانات الحساب الحالي." });
+  }
+}
+
+async function handleListUsers(_req, res) {
   try {
     await ensureDefaultAdminAccount();
     const result = await pool.query(
-      "SELECT id, username, display_name, role, created_at FROM admin_users ORDER BY created_at ASC"
+      "SELECT id, username, display_name, role, is_active, created_at FROM admin_users ORDER BY created_at ASC"
     );
-    return res.json({
-      ok: true,
-      users: result.rows.map((r) => ({
-        id: r.id,
-        username: r.username,
-        displayName: r.display_name,
-        role: r.role,
-        createdAt: r.created_at
-      }))
-    });
+    return res.json({ ok: true, users: result.rows.map(formatUserRow) });
   } catch (error) {
     console.error("Users list error:", error);
     return res.status(500).json({ error: "تعذر جلب الحسابات." });
   }
-});
+}
 
-app.post("/api/users", async (req, res) => {
+async function handleCreateUser(req, res) {
   try {
     await ensureDefaultAdminAccount();
     const username = String(req.body?.username || "").trim().toLowerCase();
     const password = String(req.body?.password || "");
-    const displayName = String(req.body?.displayName || username).trim();
-    const role = String(req.body?.role || "موظف حجوزات").trim();
+    const displayName = String(req.body?.displayName || req.body?.fullName || username).trim();
+    const role = normalizeRole(req.body?.role || "staff");
+    const isActive = req.body?.isActive !== false && req.body?.is_active !== false;
 
     if (!username || !password) {
       return res.status(400).json({ error: "اسم المستخدم وكلمة المرور مطلوبان." });
@@ -642,29 +790,105 @@ app.post("/api/users", async (req, res) => {
 
     const id = "usr-" + crypto.randomBytes(6).toString("hex");
     await pool.query(
-      `INSERT INTO admin_users (id, username, display_name, role, password_hash)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [id, username, displayName, role, hashAdminPassword(password)]
+      `INSERT INTO admin_users (id, username, display_name, role, password_hash, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [id, username, displayName || username, role, hashAdminPassword(password), isActive]
     );
 
     return res.json({
       ok: true,
-      user: { id, username, displayName, role }
+      user: { id, username, displayName: displayName || username, role, isActive }
     });
   } catch (error) {
     console.error("Create user error:", error);
     return res.status(500).json({ error: "تعذر إنشاء الحساب." });
   }
-});
+}
 
-app.delete("/api/users/:id", async (req, res) => {
+async function handleUpdateUserById(req, res) {
   try {
     await ensureDefaultAdminAccount();
+    const targetId = String(req.params.id || "").trim();
+    const existingRes = await pool.query(
+      "SELECT id, username, display_name, role, password_hash, is_active FROM admin_users WHERE id = $1 LIMIT 1",
+      [targetId]
+    );
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      return res.status(404).json({ error: "الحساب غير موجود." });
+    }
+
+    const nextUsername = req.body?.username !== undefined
+      ? String(req.body.username).trim().toLowerCase()
+      : existing.username;
+    const nextDisplayName = req.body?.displayName !== undefined || req.body?.fullName !== undefined
+      ? String(req.body.displayName ?? req.body.fullName ?? "").trim()
+      : existing.display_name;
+    const nextRole = req.body?.role !== undefined
+      ? normalizeRole(req.body.role)
+      : normalizeRole(existing.role);
+    const nextIsActive = req.body?.isActive !== undefined || req.body?.is_active !== undefined
+      ? (req.body.isActive !== false && req.body.is_active !== false)
+      : existing.is_active !== false;
+    const rawPassword = String(req.body?.password || req.body?.newPassword || "");
+
+    if (!nextUsername || nextUsername.length < 3) {
+      return res.status(400).json({ error: "اسم المستخدم يجب أن يكون 3 أحرف على الأقل." });
+    }
+
+    const dup = await pool.query(
+      "SELECT id FROM admin_users WHERE LOWER(username) = $1 AND id <> $2 LIMIT 1",
+      [nextUsername, targetId]
+    );
+    if (dup.rowCount > 0) {
+      return res.status(409).json({ error: "اسم المستخدم مستخدم مسبقاً." });
+    }
+
+    if (!nextIsActive) {
+      const activeCountRes = await pool.query(
+        "SELECT COUNT(*)::int AS cnt FROM admin_users WHERE is_active = TRUE AND id <> $1",
+        [targetId]
+      );
+      if ((activeCountRes.rows[0]?.cnt || 0) < 1) {
+        return res.status(400).json({ error: "يجب الإبقاء على حساب واحد نشط على الأقل." });
+      }
+    }
+
+    let nextHash = existing.password_hash;
+    if (rawPassword) {
+      if (rawPassword.length < 4) {
+        return res.status(400).json({ error: "كلمة المرور يجب أن تكون 4 أحرف على الأقل." });
+      }
+      nextHash = hashAdminPassword(rawPassword);
+    }
+
+    const upd = await pool.query(
+      `UPDATE admin_users
+       SET username = $1, display_name = $2, role = $3, is_active = $4, password_hash = $5
+       WHERE id = $6
+       RETURNING id, username, display_name, role, is_active, created_at`,
+      [nextUsername, nextDisplayName || nextUsername, nextRole, nextIsActive, nextHash, targetId]
+    );
+
+    return res.json({ ok: true, user: formatUserRow(upd.rows[0]) });
+  } catch (error) {
+    console.error("Update user error:", error);
+    return res.status(500).json({ error: "تعذر تعديل بيانات الحساب." });
+  }
+}
+
+async function handleDeleteUserById(req, res) {
+  try {
+    await ensureDefaultAdminAccount();
+    const targetId = String(req.params.id || "").trim();
     const countRes = await pool.query("SELECT COUNT(*)::int AS cnt FROM admin_users");
     if ((countRes.rows[0]?.cnt || 0) <= 1) {
       return res.status(400).json({ error: "يجب الإبقاء على حساب واحد على الأقل في النظام." });
     }
-    const delRes = await pool.query("DELETE FROM admin_users WHERE id = $1", [req.params.id]);
+    if (req.authUser && String(req.authUser.id) === targetId) {
+      return res.status(400).json({ error: "لا يمكنك حذف الحساب النشط الذي تستخدمه حالياً." });
+    }
+    const delRes = await pool.query("DELETE FROM admin_users WHERE id = $1", [targetId]);
     if (!delRes.rowCount) {
       return res.status(404).json({ error: "الحساب غير موجود." });
     }
@@ -673,7 +897,23 @@ app.delete("/api/users/:id", async (req, res) => {
     console.error("Delete user error:", error);
     return res.status(500).json({ error: "تعذر حذف الحساب." });
   }
-});
+}
+
+app.post("/api/auth/login", handleLogin);
+app.put("/api/auth/profile", requireStaffOrAdmin, handleUpdateCurrentProfile);
+app.patch("/api/auth/profile", requireStaffOrAdmin, handleUpdateCurrentProfile);
+
+app.get("/api/auth/users", requireAdminRole, handleListUsers);
+app.post("/api/auth/users", requireAdminRole, handleCreateUser);
+app.patch("/api/auth/users/:id", requireAdminRole, handleUpdateUserById);
+app.put("/api/auth/users/:id", requireAdminRole, handleUpdateUserById);
+app.delete("/api/auth/users/:id", requireAdminRole, handleDeleteUserById);
+
+app.get("/api/users", requireAdminRole, handleListUsers);
+app.post("/api/users", requireAdminRole, handleCreateUser);
+app.patch("/api/users/:id", requireAdminRole, handleUpdateUserById);
+app.put("/api/users/:id", requireAdminRole, handleUpdateUserById);
+app.delete("/api/users/:id", requireAdminRole, handleDeleteUserById);
 
 app.get("/api/health", async (_req, res) => {
   try {
@@ -685,7 +925,6 @@ app.get("/api/health", async (_req, res) => {
   }
 });
 
-// Booking data is stored in Railway PostgreSQL, not in the visitor's browser.
 app.get("/api/bookings", async (_req, res) => {
   try {
     await ensureDatabase();
@@ -695,11 +934,11 @@ app.get("/api/bookings", async (_req, res) => {
     res.json({ bookings: result.rows.map((row) => row.booking_data) });
   } catch (error) {
     console.error("Bookings read error:", error);
-    res.status(503).json({ error: "تعذر قراءة الحجوزات من قاعدة البيانات. تأكدي من ربط PostgreSQL في Railway." });
+    res.status(503).json({ error: "تعذر قراءة الحجوزات من قاعدة البيانات. تأكد من ربط PostgreSQL في Railway." });
   }
 });
 
-app.post("/api/bookings", async (req, res) => {
+app.post("/api/bookings", requireStaffOrAdmin, async (req, res) => {
   try {
     await ensureDatabase();
     const booking = req.body;
@@ -713,7 +952,7 @@ app.post("/api/bookings", async (req, res) => {
     }
     const existingRow = await pool.query("SELECT booking_data FROM bookings WHERE id = $1 LIMIT 1", [id]);
     const prevData = existingRow.rows[0]?.booking_data || {};
-    const actor = String(booking.updatedBy || booking.createdBy || prevData.createdBy || "الإدارة").trim();
+    const actor = String(req.authUser?.displayName || req.authUser?.username || booking.updatedBy || booking.createdBy || prevData.createdBy || "الإدارة").trim();
     const saved = {
       ...booking,
       id,
@@ -737,7 +976,7 @@ app.post("/api/bookings", async (req, res) => {
   }
 });
 
-app.delete("/api/bookings/:id", async (req, res) => {
+app.delete("/api/bookings/:id", requireStaffOrAdmin, async (req, res) => {
   try {
     await ensureDatabase();
     const result = await pool.query("DELETE FROM bookings WHERE id = $1", [req.params.id]);
@@ -750,7 +989,7 @@ app.delete("/api/bookings/:id", async (req, res) => {
 });
 
 const geminiCache = new Map();
-const GEMINI_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 ساعات
+const GEMINI_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 function getCacheKeyForGemini(body) {
   try {
@@ -812,7 +1051,6 @@ function buildGroqMessagesFromGeminiBody(body) {
     }
   }
 
-  // تأكد أن أول رسالة بعد system هي user لتجنب رفض Groq
   const firstNonSystemIdx = messages.findIndex((m) => m.role !== "system");
   if (firstNonSystemIdx !== -1 && messages[firstNonSystemIdx].role === "assistant") {
     messages.splice(firstNonSystemIdx, 1);
