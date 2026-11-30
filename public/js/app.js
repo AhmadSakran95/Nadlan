@@ -2,7 +2,7 @@
 // الثوابت وحالة التطبيق
 // =======================================================================
 const STORAGE_KEY = "ndl_bookings_v1";
-const DEST_CACHE_PREFIX = "ndl_dest_info_v1_";
+const DEST_CACHE_PREFIX = "ndl_dest_info_arabic_v2_";
 const GEMINI_MODEL = "gemini-2.5-flash";
 
 const AIRPORT_TO_CITY = {
@@ -2132,7 +2132,7 @@ function ntShowBookingLoadingOverlay(destination = "") {
 
   const steps = [
     { pct: "48%", text: "🌤️ جاري جلب حالة الطقس لـ 5 أيام..." },
-    { pct: "74%", text: "🍽️ جاري تجهيز المطاعم الحلال والفعاليات..." },
+    { pct: "74%", text: "🍽️ جاري تجهيز المطاعم العربية والفعاليات..." },
     { pct: "92%", text: "💱 جاري تحديث أسعار العملات والمصروف..." }
   ];
   let idx = 0;
@@ -3429,10 +3429,38 @@ window.addEventListener("DOMContentLoaded", () => {
 });
 
 // =======================================================================
-// جلب أفضل 5 مطاعم حلال عبر /api/halal-restaurants (مع كاش واحتياط تلقائي)
+// جلب أفضل 5 مطاعم عربية عبر /api/halal-restaurants (مع كاش 6 ساعات وترتيب ذكي للمطاعم العربية)
 // =======================================================================
 const HALAL_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const halalPlacesCache = new Map();
+
+const NT_ARABIC_RESTAURANT_KEYWORDS = [
+  "arabic", "arab", "middle eastern", "lebanese", "syrian", "palestinian",
+  "jordanian", "egyptian", "yemeni", "moroccan", "iraqi", "shawarma",
+  "falafel", "kebab", "hummus", "mandi", "mashawi", "grill",
+  "عربي", "عربية", "شامي", "لبناني", "سوري", "فلسطيني", "مصري", "يمني",
+  "شاورما", "فلافل", "مشاوي", "مندي", "حمص", "كباب"
+];
+
+function ntScoreArabicRestaurant(item) {
+  const name = String(item?.name || "").toLowerCase();
+  const cats = Array.isArray(item?.categories)
+    ? item.categories.map((c) => (typeof c === "string" ? c : c?.name || "")).join(" ").toLowerCase()
+    : `${item?.cuisine || ""} ${item?.category || ""}`.toLowerCase();
+  const address = String(item?.address || item?.location?.formatted_address || "").toLowerCase();
+  const fullText = `${name} ${cats} ${address}`;
+
+  let score = 0;
+  for (const kw of NT_ARABIC_RESTAURANT_KEYWORDS) {
+    if (name.includes(kw)) score += 6;
+    if (cats.includes(kw)) score += 4;
+    if (address.includes(kw)) score += 1;
+  }
+  if (fullText.includes("halal") || fullText.includes("حلال")) {
+    score += 2;
+  }
+  return score;
+}
 
 function normalizeFoursquareRating(rawRating) {
   if (typeof rawRating === "number" && Number.isFinite(rawRating)) {
@@ -3446,39 +3474,39 @@ function ntBuildFallbackHalalRestaurants(city) {
   const c = String(city || "الوجهة").trim();
   return [
     {
-      name: `مطعم الياسمين الحلال — ${c}`,
+      name: `مطعم الياسمين العربي — ${c}`,
       rating: "4.8 ★",
-      cuisine: "مأكولات شرق أوسطية ومشاوي",
+      cuisine: "مأكولات عربية ومشاوي شامية",
       address: c,
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`halal restaurant ${c}`)}`
+      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`arabic restaurant ${c}`)}`
     },
     {
-      name: `بيت الشام الحلال — ${c}`,
+      name: `بيت الشام للمأكولات العربية — ${c}`,
       rating: "4.7 ★",
-      cuisine: "مشاوي ومقبلات حلال",
+      cuisine: "مشاوي ومقبلات عربية",
       address: c,
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`halal grill ${c}`)}`
+      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`lebanese syrian restaurant ${c}`)}`
     },
     {
-      name: `مطبخ الواحة الحلال — ${c}`,
+      name: `مطبخ الشرق العربي — ${c}`,
       rating: "4.7 ★",
-      cuisine: "أطباق بحرية ولحوم حلال",
+      cuisine: "أطباق عربية شرقية ومندي",
       address: c,
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`halal food ${c}`)}`
+      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`middle eastern restaurant ${c}`)}`
     },
     {
-      name: `سفرة الشرق الحلال — ${c}`,
+      name: `سفرة العرب — ${c}`,
       rating: "4.6 ★",
-      cuisine: "أطباق شرقية وعائلية",
+      cuisine: "شاورما وفلافل ومشاوي عربية",
       address: c,
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`halal arabic food ${c}`)}`
+      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`shawarma arabic food ${c}`)}`
     },
     {
-      name: `ركن الضيافة الحلال — ${c}`,
+      name: `ركن الضيافة العربية — ${c}`,
       rating: "4.6 ★",
-      cuisine: "مأكولات متنوعة حلال",
+      cuisine: "مأكولات عربية وعائلية",
       address: c,
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`halal dining ${c}`)}`
+      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`arabic grill restaurant ${c}`)}`
     }
   ];
 }
@@ -3487,7 +3515,7 @@ async function fetchHalalRestaurantsFromFoursquare(city) {
   const cleanCity = String(city || "").trim();
   if (!cleanCity) return ntBuildFallbackHalalRestaurants(cleanCity);
 
-  const cacheKey = cleanCity.toLowerCase();
+  const cacheKey = `arabic_v2_${cleanCity.toLowerCase()}`;
   const cached = halalPlacesCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < HALAL_CACHE_TTL_MS && Array.isArray(cached.items) && cached.items.length) {
     return cached.items;
@@ -3495,7 +3523,7 @@ async function fetchHalalRestaurantsFromFoursquare(city) {
 
   try {
     const res = await fetch(
-      `/api/halal-restaurants?city=${encodeURIComponent(cleanCity)}&query=${encodeURIComponent("halal restaurant")}&limit=5`
+      `/api/halal-restaurants?city=${encodeURIComponent(cleanCity)}&query=${encodeURIComponent("arabic restaurant")}&limit=10`
     );
     if (res.ok) {
       const payload = await res.json().catch(() => null);
@@ -3506,21 +3534,26 @@ async function fetchHalalRestaurantsFromFoursquare(city) {
         : [];
 
       if (rawList.length) {
-        const formatted = rawList.slice(0, 5).map((item, idx) => {
+        const rankedList = [...rawList]
+          .map((item, idx) => ({ item, idx, score: ntScoreArabicRestaurant(item) }))
+          .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
+          .map((entry) => entry.item);
+
+        const formatted = rankedList.slice(0, 5).map((item, idx) => {
           const catName =
             item.cuisine ||
             item.category ||
             (Array.isArray(item.categories) && item.categories[0]?.name) ||
             item.location?.neighborhood ||
             item.location?.locality ||
-            cleanCity;
+            "مأكولات عربية";
 
           const ratingLabel =
             typeof item.rating === "string" && item.rating.includes("★")
               ? item.rating
               : normalizeFoursquareRating(item.rating);
 
-          const cleanName = String(item.name || `مطعم حلال ${idx + 1}`).trim();
+          const cleanName = String(item.name || `مطعم عربي ${idx + 1}`).trim();
           const addressText = String(item.address || item.location?.formatted_address || catName || cleanCity).trim();
           const fallbackMapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${cleanName} ${addressText} ${cleanCity}`)}`;
           const mapUrl = typeof item.mapUrl === "string" && item.mapUrl.startsWith("http")
@@ -3541,7 +3574,7 @@ async function fetchHalalRestaurantsFromFoursquare(city) {
       }
     }
   } catch (err) {
-    console.warn("Halal fetch fallback:", err);
+    console.warn("Arabic restaurants fetch fallback:", err);
   }
 
   return ntBuildFallbackHalalRestaurants(cleanCity);
@@ -3595,7 +3628,7 @@ async function fetchDestinationIntelligence(city) {
     { "name": "اسم المنطقة السياحية", "desc": "وصف مختصر مفيد بالعربية" }
   ],
   "halalRestaurants5": [
-    { "name": "اسم المطعم الحلال", "rating": "التقييم مثل 4.7 ★", "cuisine": "نوع الأكل أو المنطقة" }
+    { "name": "اسم المطعم العربي", "rating": "التقييم مثل 4.7 ★", "cuisine": "نوع الأكل العربي أو المنطقة" }
   ],
   "power": {
     "voltage": "الجهد والتردد مثل 230V / 50Hz",
@@ -3658,11 +3691,11 @@ function renderFallbackDestinationSections(city) {
       { name: `الحدائق والمتنزهات العامة`, desc: "مكان مثالي للعائلات والاسترخاء." }
     ],
     halalRestaurants5: [
-      { name: "مطعم الياسمين الحلال", rating: "4.8 ★", cuisine: "مأكولات شرق أوسطية ومشاوي" },
-      { name: "بيت الشام الحلال", rating: "4.7 ★", cuisine: "مشاوي ومقبلات" },
-      { name: "مطبخ الأناضول الحلال", rating: "4.6 ★", cuisine: "أطباق محلية ومشوية" },
-      { name: "سفرة الخليج الحلال", rating: "4.7 ★", cuisine: "أرز ولحوم" },
-      { name: "واحة النكهات الحلال", rating: "4.5 ★", cuisine: "مأكولات متنوعة" }
+      { name: "مطعم الياسمين العربي", rating: "4.8 ★", cuisine: "مأكولات عربية ومشاوي شامية" },
+      { name: "بيت الشام للمأكولات العربية", rating: "4.7 ★", cuisine: "مشاوي ومقبلات عربية" },
+      { name: "مطبخ الشرق العربي", rating: "4.7 ★", cuisine: "أطباق عربية شرقية ومندي" },
+      { name: "سفرة العرب", rating: "4.6 ★", cuisine: "شاورما وفلافل ومشاوي عربية" },
+      { name: "ركن الضيافة العربية", rating: "4.6 ★", cuisine: "مأكولات عربية وعائلية" }
     ],
     power: {
       voltage: "230V / 50Hz",
@@ -3789,6 +3822,14 @@ function renderDestinationSections(city, data) {
 
   ntHideTopCurrencyConverterCard();
   const halalGrid = document.getElementById("halal-5-grid");
+  const halalSectionCard = halalGrid?.closest("section, div.rounded-3xl, div.bg-white");
+  if (halalSectionCard) {
+    halalSectionCard.querySelectorAll("h2, h3, h4, span").forEach((el) => {
+      if (el.children.length === 0 && el.textContent && el.textContent.includes("مطاعم حلال")) {
+        el.textContent = el.textContent.replace("مطاعم حلال", "مطاعم عربية");
+      }
+    });
+  }
   const restaurants = (Array.isArray(data.halalRestaurants5) && data.halalRestaurants5.length)
     ? data.halalRestaurants5.slice(0, 5)
     : ntBuildFallbackHalalRestaurants(city);
