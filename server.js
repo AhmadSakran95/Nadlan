@@ -36,6 +36,15 @@ async function ensureDatabase() {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       CREATE INDEX IF NOT EXISTS bookings_pnr_idx ON bookings (pnr);
+
+      CREATE TABLE IF NOT EXISTS admin_users (
+        id TEXT PRIMARY KEY,
+        username TEXT UNIQUE NOT NULL,
+        display_name TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'مدير / موظف',
+        password_hash TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
     `).catch((error) => {
       databaseReady = null;
       throw error;
@@ -446,6 +455,148 @@ app.get("/api/activities", async (req, res) => {
   }
 });
 
+
+const crypto = require("crypto");
+
+function hashAdminPassword(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(String(password || ""), salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+function verifyAdminPassword(password, storedHash) {
+  if (!storedHash || !storedHash.includes(":")) return false;
+  const [salt, keyHex] = storedHash.split(":");
+  const keyBuf = Buffer.from(keyHex, "hex");
+  const derivedBuf = crypto.scryptSync(String(password || ""), salt, 64);
+  if (keyBuf.length !== derivedBuf.length) return false;
+  return crypto.timingSafeEqual(keyBuf, derivedBuf);
+}
+
+async function ensureDefaultAdminAccount() {
+  await ensureDatabase();
+  const existing = await pool.query("SELECT id FROM admin_users LIMIT 1");
+  if (existing.rowCount === 0) {
+    const defaultUser = (process.env.ADMIN_USERNAME || "admin").trim().toLowerCase();
+    const defaultPass = process.env.ADMIN_PASSWORD || "Nadlan@2026";
+    const defaultName = process.env.ADMIN_DISPLAY_NAME || "المدير العام";
+    await pool.query(
+      `INSERT INTO admin_users (id, username, display_name, role, password_hash)
+       VALUES ($1, $2, $3, 'مدير النظام', $4)
+       ON CONFLICT (username) DO NOTHING`,
+      ["usr-admin-root", defaultUser, defaultName, hashAdminPassword(defaultPass)]
+    );
+  }
+}
+
+app.post("/api/auth/login", async (req, res) => {
+  try {
+    await ensureDefaultAdminAccount();
+    const username = String(req.body?.username || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    if (!username || !password) {
+      return res.status(400).json({ error: "يرجى إدخال اسم المستخدم وكلمة المرور." });
+    }
+    const result = await pool.query(
+      "SELECT id, username, display_name, role, password_hash FROM admin_users WHERE LOWER(username) = $1 LIMIT 1",
+      [username]
+    );
+    const userRow = result.rows[0];
+    if (!userRow || !verifyAdminPassword(password, userRow.password_hash)) {
+      return res.status(401).json({ error: "اسم المستخدم أو كلمة المرور غير صحيحة." });
+    }
+    return res.json({
+      ok: true,
+      user: {
+        id: userRow.id,
+        username: userRow.username,
+        displayName: userRow.display_name,
+        role: userRow.role
+      }
+    });
+  } catch (error) {
+    console.error("Login error:", error);
+    return res.status(500).json({ error: "حدث خطأ أثناء تسجيل الدخول." });
+  }
+});
+
+app.get("/api/users", async (_req, res) => {
+  try {
+    await ensureDefaultAdminAccount();
+    const result = await pool.query(
+      "SELECT id, username, display_name, role, created_at FROM admin_users ORDER BY created_at ASC"
+    );
+    return res.json({
+      ok: true,
+      users: result.rows.map((r) => ({
+        id: r.id,
+        username: r.username,
+        displayName: r.display_name,
+        role: r.role,
+        createdAt: r.created_at
+      }))
+    });
+  } catch (error) {
+    console.error("Users list error:", error);
+    return res.status(500).json({ error: "تعذر جلب الحسابات." });
+  }
+});
+
+app.post("/api/users", async (req, res) => {
+  try {
+    await ensureDefaultAdminAccount();
+    const username = String(req.body?.username || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    const displayName = String(req.body?.displayName || username).trim();
+    const role = String(req.body?.role || "موظف حجوزات").trim();
+
+    if (!username || !password) {
+      return res.status(400).json({ error: "اسم المستخدم وكلمة المرور مطلوبان." });
+    }
+    if (password.length < 4) {
+      return res.status(400).json({ error: "كلمة المرور يجب أن تكون 4 أحرف على الأقل." });
+    }
+
+    const dup = await pool.query("SELECT id FROM admin_users WHERE LOWER(username) = $1 LIMIT 1", [username]);
+    if (dup.rowCount > 0) {
+      return res.status(409).json({ error: "اسم المستخدم مستخدم مسبقاً." });
+    }
+
+    const id = "usr-" + crypto.randomBytes(6).toString("hex");
+    await pool.query(
+      `INSERT INTO admin_users (id, username, display_name, role, password_hash)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [id, username, displayName, role, hashAdminPassword(password)]
+    );
+
+    return res.json({
+      ok: true,
+      user: { id, username, displayName, role }
+    });
+  } catch (error) {
+    console.error("Create user error:", error);
+    return res.status(500).json({ error: "تعذر إنشاء الحساب." });
+  }
+});
+
+app.delete("/api/users/:id", async (req, res) => {
+  try {
+    await ensureDefaultAdminAccount();
+    const countRes = await pool.query("SELECT COUNT(*)::int AS cnt FROM admin_users");
+    if ((countRes.rows[0]?.cnt || 0) <= 1) {
+      return res.status(400).json({ error: "يجب الإبقاء على حساب واحد على الأقل في النظام." });
+    }
+    const delRes = await pool.query("DELETE FROM admin_users WHERE id = $1", [req.params.id]);
+    if (!delRes.rowCount) {
+      return res.status(404).json({ error: "الحساب غير موجود." });
+    }
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error("Delete user error:", error);
+    return res.status(500).json({ error: "تعذر حذف الحساب." });
+  }
+});
+
 app.get("/api/health", async (_req, res) => {
   try {
     await ensureDatabase();
@@ -482,7 +633,16 @@ app.post("/api/bookings", async (req, res) => {
     if (!id || !pnr || !booking.firstName || !booking.lastName) {
       return res.status(400).json({ error: "يرجى إدخال رقم الحجز واسم الزبون." });
     }
-    const saved = { ...booking, id, pnr };
+    const existingRow = await pool.query("SELECT booking_data FROM bookings WHERE id = $1 LIMIT 1", [id]);
+    const prevData = existingRow.rows[0]?.booking_data || {};
+    const actor = String(booking.updatedBy || booking.createdBy || prevData.createdBy || "الإدارة").trim();
+    const saved = {
+      ...booking,
+      id,
+      pnr,
+      createdBy: prevData.createdBy || booking.createdBy || actor,
+      updatedBy: actor
+    };
     await pool.query(
       `INSERT INTO bookings (id, pnr, booking_data)
        VALUES ($1, $2, $3::jsonb)
