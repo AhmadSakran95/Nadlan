@@ -371,29 +371,52 @@ function osmElementToActivity(element, city) {
 
 async function fetchOpenStreetMapActivities(city, limit) {
   const place = await geocodeActivityCity(city);
-  if (!place) return { activities: [], error: "لم يتم العثور على المدينة في خدمة تحديد المواقع." };
+  if (!place) return { activities: [], error: `لم يتم العثور على المدينة "${city}" في خدمة تحديد المواقع.` };
   const lat = Number(place.latitude);
   const lon = Number(place.longitude);
-  // A single broad query reduces load on public Overpass instances.
-  const query = `[out:json][timeout:25];(nwr(around:12000,${lat},${lon})[tourism~"^(attraction|museum|gallery|viewpoint|zoo|aquarium|theme_park|water_park|artwork)$"];nwr(around:12000,${lat},${lon})[historic~"^(monument|memorial|castle|ruins|archaeological_site|fort)$"];nwr(around:12000,${lat},${lon})[leisure~"^(park|nature_reserve|water_park|amusement_arcade|sports_centre)$"];);out center tags;`;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return { activities: [], error: "خدمة تحديد المواقع أعادت إحداثيات غير صالحة." };
+  }
+
+  // Search a wider 25 km radius and include common OSM tags used for visitor attractions.
+  const radius = 25000;
+  const query = `[out:json][timeout:35];(nwr(around:${radius},${lat},${lon})[tourism];nwr(around:${radius},${lat},${lon})[historic];nwr(around:${radius},${lat},${lon})[leisure~"^(park|nature_reserve|garden|water_park|amusement_arcade|sports_centre|stadium)$"];nwr(around:${radius},${lat},${lon})[amenity~"^(arts_centre|planetarium|theatre|cinema|aquarium|zoo)$"];);out center tags;`;
   const endpoints = [
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter"
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter"
   ];
   let lastError = null;
   for (const endpoint of endpoints) {
     try {
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8", Accept: "application/json" },
-        body: `data=${encodeURIComponent(query)}`
-      });
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 45000);
+      let response;
+      try {
+        response = await fetch(endpoint, {
+          method: "POST",
+          signal: controller.signal,
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+            Accept: "application/json",
+            "User-Agent": "NadlanToursTravelCompanion/1.0"
+          },
+          body: `data=${encodeURIComponent(query)}`
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
       if (!response.ok) {
-        lastError = new Error(`Overpass HTTP ${response.status}`);
-        if ([429, 502, 503, 504].includes(response.status)) continue;
-        break;
+        const body = await response.text().catch(() => "");
+        lastError = new Error(`Overpass ${new URL(endpoint).host} HTTP ${response.status}${body ? `: ${body.slice(0, 180)}` : ""}`);
+        if ([400, 429, 502, 503, 504].includes(response.status)) continue;
+        continue;
       }
       const data = await response.json().catch(() => ({}));
+      if (data.remark) {
+        lastError = new Error(`Overpass returned: ${String(data.remark).slice(0, 180)}`);
+        continue;
+      }
       const seen = new Set();
       const activities = (Array.isArray(data.elements) ? data.elements : [])
         .map((element) => osmElementToActivity(element, place.name || city))
@@ -402,16 +425,23 @@ async function fetchOpenStreetMapActivities(city, limit) {
           seen.add(item.id);
           return true;
         })
-        .map((item) => ({ ...item, distanceKm: Math.round(Math.hypot(item.latitude - lat, (item.longitude - lon) * Math.cos(lat * Math.PI / 180)) * 111) }))
+        .map((item) => ({
+          ...item,
+          distanceKm: Math.round(Math.hypot(item.latitude - lat, (item.longitude - lon) * Math.cos(lat * Math.PI / 180)) * 111)
+        }))
         .sort((a, b) => a.distanceKm - b.distanceKm)
-        .slice(0, limit)
+        .slice(0, Math.max(limit, 4))
         .map(({ distanceKm, ...item }) => item);
-      return { activities, cityInfo: { name: place.name, country: place.country, latitude: lat, longitude: lon } };
+      return {
+        activities,
+        cityInfo: { name: place.name, country: place.country, latitude: lat, longitude: lon },
+        diagnostics: { provider: "OpenStreetMap / Overpass", endpoint: new URL(endpoint).host, rawCount: Array.isArray(data.elements) ? data.elements.length : 0 }
+      };
     } catch (error) {
       lastError = error;
     }
   }
-  throw lastError || new Error("تعذّر الاتصال بخدمة OpenStreetMap Overpass.");
+  throw lastError || new Error("تعذّر الاتصال بجميع خوادم OpenStreetMap Overpass.");
 }
 
 async function fetchTicketmasterEvents(city, limit) {
@@ -486,12 +516,14 @@ app.get("/api/activities", async (req, res) => {
       activities,
       ticketmasterConfigured: ticketmasterResult.configured,
       ticketmasterError: ticketmasterResult.error || null,
-      cityInfo: osmResult.cityInfo || null
+      cityInfo: osmResult.cityInfo || null,
+      diagnostics: osmResult.diagnostics || null,
+      openStreetMapError: osmResult.error || null
     };
     if (!attractions.length && !events.length) {
       return res.status(404).json({
         error: `لم نعثر على أماكن مسجلة في OpenStreetMap أو فعاليات متاحة في ${city}.`,
-        details: { openStreetMap: osmResult.error || null, ticketmaster: ticketmasterResult.error || (ticketmasterResult.configured ? null : "أضف TICKETMASTER_API_KEY للحصول على الفعاليات القادمة.") }
+        details: { openStreetMap: osmResult.error || "لم تُرجع Overpass أي عناصر مسماة ضمن نطاق البحث.", ticketmaster: ticketmasterResult.error || (ticketmasterResult.configured ? null : "Ticketmaster غير مفعّل بعد؛ الأماكن السياحية لا تعتمد عليه.") }
       });
     }
     activitiesCache.set(cacheKey, { ts: Date.now(), data: payload });
