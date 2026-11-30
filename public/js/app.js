@@ -75,6 +75,8 @@ let aiChatHistory = [];
 let adminUnlocked = false;
 let currentAdminAccount = null;
 let adminUsersList = [];
+let adminAuthToken = "";
+let editingAdminUserId = null;
 
 // =======================================================================
 // أدوات مساعدة عامة
@@ -214,10 +216,14 @@ function parseJsonLoose(rawText) {
 // إدارة الحجوزات عبر قاعدة بيانات Railway PostgreSQL
 // =======================================================================
 async function apiRequest(url, options = {}) {
+  const authHeaders = adminAuthToken
+    ? { Authorization: `Bearer ${adminAuthToken}` }
+    : {};
   const response = await fetch(url, {
     ...options,
     headers: {
       "Content-Type": "application/json",
+      ...authHeaders,
       ...(options.headers || {})
     }
   });
@@ -258,13 +264,44 @@ async function loadBookings() {
 }
 
 // =======================================================================
-// حماية قسم الإدارة بكود والتنقل بين قسم الزبون والإدارة
+// حماية قسم الإدارة وتعديل الحساب وإدارة الموظفين والصلاحيات
 // =======================================================================
+function normalizeAdminRole(role) {
+  const r = String(role || "staff").trim().toLowerCase();
+  if (r === "admin" || r === "superadmin" || r === "مدير") return "admin";
+  if (r === "viewer" || r === "مشاهد") return "viewer";
+  return "staff";
+}
+
+function getAdminRoleLabel(role) {
+  const norm = normalizeAdminRole(role);
+  if (norm === "admin") return "مدير نظام (صلاحية كاملة)";
+  if (norm === "viewer") return "مشاهد (عرض فقط)";
+  return "موظف حجوزات (إدارة الحجوزات)";
+}
+
 function syncAdminSessionBadge() {
   const badge = document.getElementById("admin-active-user-badge");
-  if (!badge) return;
-  const label = currentAdminAccount?.displayName || currentAdminAccount?.username || "مدير النظام";
-  badge.textContent = `👤 المستخدم الحالي: ${label}`;
+  const curUserEl = document.getElementById("current-account-username");
+  const curNameEl = document.getElementById("current-account-display-name");
+  const curRoleEl = document.getElementById("current-account-role");
+
+  const username = currentAdminAccount?.username || "admin";
+  const displayName = currentAdminAccount?.displayName || currentAdminAccount?.fullName || username;
+  const roleLabel = getAdminRoleLabel(currentAdminAccount?.role || "admin");
+
+  if (badge) {
+    badge.textContent = `👤 المستخدم الحالي: ${displayName} (@${username})`;
+  }
+  if (curUserEl && document.activeElement !== curUserEl) {
+    curUserEl.value = username;
+  }
+  if (curNameEl && document.activeElement !== curNameEl) {
+    curNameEl.value = displayName;
+  }
+  if (curRoleEl) {
+    curRoleEl.textContent = roleLabel;
+  }
 }
 
 function openAdminCodeModal() {
@@ -317,15 +354,28 @@ async function submitAdminCode(event) {
       method: "POST",
       body: JSON.stringify({ username, password })
     });
-    if (res?.ok && res?.user) {
+    const account = res?.user || res?.data?.user || null;
+    if ((res?.ok || res?.token || account) && account) {
+      if (account.isActive === false || account.is_active === false) {
+        if (errEl) {
+          errEl.textContent = "هذا الحساب معطّل حالياً";
+          errEl.classList.remove("hidden");
+        }
+        return;
+      }
       adminUnlocked = true;
-      currentAdminAccount = res.user;
+      currentAdminAccount = {
+        ...account,
+        displayName: account.displayName || account.fullName || account.username,
+        role: normalizeAdminRole(account.role || "admin")
+      };
+      if (res.token) adminAuthToken = res.token;
       if (errEl) errEl.classList.add("hidden");
       closeAdminCodeModal();
       syncAdminSessionBadge();
       await fetchAdminUsers();
       switchPortal("admin");
-      showToast(`أهلاً بك ${res.user.displayName || res.user.username}`);
+      showToast(`أهلاً بك ${currentAdminAccount.displayName || currentAdminAccount.username}`);
     } else if (errEl) {
       errEl.textContent = res?.error || "اسم المستخدم أو كلمة المرور غير صحيحة";
       errEl.classList.remove("hidden");
@@ -338,14 +388,158 @@ async function submitAdminCode(event) {
   }
 }
 
+async function updateCurrentAdminAccount(event) {
+  event.preventDefault();
+  const usernameInput = document.getElementById("current-account-username");
+  const displayNameInput = document.getElementById("current-account-display-name");
+  const currentPassInput = document.getElementById("current-account-current-password");
+  const newPassInput = document.getElementById("current-account-new-password");
+
+  const nextUsername = (usernameInput?.value || "").trim();
+  const nextDisplayName = (displayNameInput?.value || "").trim();
+  const currentPassword = currentPassInput?.value || "";
+  const newPassword = newPassInput?.value || "";
+
+  if (!nextUsername || nextUsername.length < 3) {
+    showToast("اسم المستخدم يجب أن يكون 3 أحرف على الأقل");
+    return;
+  }
+  if (newPassword && newPassword.length < 6) {
+    showToast("كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل");
+    return;
+  }
+
+  const payload = {
+    username: nextUsername,
+    displayName: nextDisplayName || nextUsername,
+    fullName: nextDisplayName || nextUsername,
+    ...(currentPassword ? { currentPassword } : {}),
+    ...(newPassword ? { newPassword, password: newPassword } : {})
+  };
+
+  try {
+    let updatedUser = null;
+    try {
+      const res = await apiRequest("/api/auth/profile", {
+        method: "PUT",
+        body: JSON.stringify(payload)
+      });
+      updatedUser = res?.user || null;
+      if (res?.token) adminAuthToken = res.token;
+    } catch (_) {
+      if (currentAdminAccount?.id) {
+        const res2 = await apiRequest(`/api/users/${encodeURIComponent(currentAdminAccount.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify(payload)
+        });
+        updatedUser = res2?.user || null;
+      } else {
+        throw new Error("تعذر تحديث بيانات الحساب الحالي");
+      }
+    }
+
+    currentAdminAccount = {
+      ...(currentAdminAccount || {}),
+      ...(updatedUser || {}),
+      username: updatedUser?.username || nextUsername,
+      displayName: updatedUser?.displayName || updatedUser?.fullName || nextDisplayName || nextUsername,
+      role: normalizeAdminRole(updatedUser?.role || currentAdminAccount?.role || "admin")
+    };
+
+    if (currentPassInput) currentPassInput.value = "";
+    if (newPassInput) newPassInput.value = "";
+    syncAdminSessionBadge();
+    await fetchAdminUsers();
+    showToast("تم حفظ تعديل بيانات الحساب الحالي بنجاح");
+  } catch (err) {
+    showToast(err.message || "فشل تحديث بيانات الحساب الحالي");
+  }
+}
+
 async function fetchAdminUsers() {
   try {
-    const res = await apiRequest("/api/users");
-    adminUsersList = Array.isArray(res?.users) ? res.users : [];
+    let res;
+    try {
+      res = await apiRequest("/api/auth/users");
+    } catch (_) {
+      res = await apiRequest("/api/users");
+    }
+    const rawList = Array.isArray(res?.users) ? res.users : [];
+    adminUsersList = rawList.map((u) => ({
+      ...u,
+      displayName: u.displayName || u.fullName || u.username,
+      role: normalizeAdminRole(u.role),
+      isActive: u.isActive !== false && u.is_active !== false
+    }));
   } catch (_) {
     adminUsersList = [];
   }
   renderAdminUsersList();
+}
+
+function resetAdminUserForm() {
+  editingAdminUserId = null;
+  const dispEl = document.getElementById("new-user-display-name");
+  const userEl = document.getElementById("new-user-username");
+  const passEl = document.getElementById("new-user-password");
+  const roleEl = document.getElementById("new-user-role");
+  const activeEl = document.getElementById("new-user-active");
+  const submitBtn = document.getElementById("admin-user-submit-btn");
+  const cancelBtn = document.getElementById("admin-user-cancel-edit-btn");
+
+  if (dispEl) dispEl.value = "";
+  if (userEl) userEl.value = "";
+  if (passEl) passEl.value = "";
+  if (roleEl) roleEl.value = "staff";
+  if (activeEl) activeEl.checked = true;
+  if (submitBtn) submitBtn.textContent = "➕ إضافة حساب موظف";
+  if (cancelBtn) cancelBtn.classList.add("hidden");
+}
+
+function startEditAdminUser(userId) {
+  const target = adminUsersList.find((u) => String(u.id) === String(userId));
+  if (!target) return;
+
+  editingAdminUserId = target.id;
+  const dispEl = document.getElementById("new-user-display-name");
+  const userEl = document.getElementById("new-user-username");
+  const passEl = document.getElementById("new-user-password");
+  const roleEl = document.getElementById("new-user-role");
+  const activeEl = document.getElementById("new-user-active");
+  const submitBtn = document.getElementById("admin-user-submit-btn");
+  const cancelBtn = document.getElementById("admin-user-cancel-edit-btn");
+
+  if (dispEl) dispEl.value = target.displayName || target.username || "";
+  if (userEl) userEl.value = target.username || "";
+  if (passEl) passEl.value = "";
+  if (roleEl) roleEl.value = normalizeAdminRole(target.role);
+  if (activeEl) activeEl.checked = target.isActive !== false;
+  if (submitBtn) submitBtn.textContent = "💾 حفظ تعديل الحساب";
+  if (cancelBtn) cancelBtn.classList.remove("hidden");
+
+  userEl?.focus();
+  showToast(`جاري تعديل حساب @${target.username}`);
+}
+
+async function toggleAdminUserActive(userId, nextActive) {
+  if (!userId) return;
+  try {
+    try {
+      await apiRequest(`/api/auth/users/${encodeURIComponent(userId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ isActive: Boolean(nextActive) })
+      });
+    } catch (_) {
+      await apiRequest(`/api/users/${encodeURIComponent(userId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ isActive: Boolean(nextActive) })
+      });
+    }
+    await fetchAdminUsers();
+    showToast(nextActive ? "تم تفعيل الحساب بنجاح" : "تم تعطيل الحساب بنجاح");
+  } catch (err) {
+    showToast(err.message || "تعذر تحديث حالة الحساب");
+  }
 }
 
 function renderAdminUsersList() {
@@ -369,21 +563,56 @@ function renderAdminUsersList() {
   listEl.innerHTML = adminUsersList
     .map((u) => {
       const isSelf = currentAdminAccount && String(currentAdminAccount.username || "").toLowerCase() === String(u.username || "").toLowerCase();
+      const isActive = u.isActive !== false;
+      const roleNorm = normalizeAdminRole(u.role);
+      const roleBadgeCls =
+        roleNorm === "admin"
+          ? "bg-amber-100 text-amber-900 border-amber-300"
+          : roleNorm === "viewer"
+          ? "bg-slate-200 text-slate-800 border-slate-300"
+          : "bg-sky-100 text-sky-900 border-sky-300";
+
       return `
-        <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50/80 flex items-center justify-between gap-3">
-          <div class="space-y-0.5">
+        <div class="p-4 rounded-2xl border ${isActive ? "border-slate-200 bg-slate-50/80" : "border-rose-200 bg-rose-50/40 opacity-85"} flex flex-wrap items-center justify-between gap-3">
+          <div class="space-y-1">
             <div class="flex items-center gap-2 flex-wrap">
               <span class="text-sm font-black text-slate-900">${escapeHtml(u.displayName || u.username)}</span>
               <span class="px-2.5 py-0.5 rounded-full bg-brand-100 text-brand-800 text-[11px] font-black" dir="ltr">@${escapeHtml(u.username)}</span>
-              ${isSelf ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black">الحساب الحالي</span>` : ""}
+              <span class="px-2.5 py-0.5 rounded-full border text-[11px] font-black ${roleBadgeCls}">${escapeHtml(getAdminRoleLabel(roleNorm))}</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-black ${isActive ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"}">${isActive ? "نشط" : "معطّل"}</span>
+              ${isSelf ? `<span class="px-2 py-0.5 rounded-full bg-brand-900 text-white text-[10px] font-black">الحساب الحالي</span>` : ""}
             </div>
-            <p class="text-[11px] text-slate-500 font-bold">الدور: ${escapeHtml(u.role || "مدير / موظف")} • كلمة المرور مخفية ومشفرة</p>
+            <p class="text-[11px] text-slate-500 font-bold">كلمة المرور مخفية ومشفرة • الصلاحية: ${escapeHtml(getAdminRoleLabel(roleNorm))}</p>
           </div>
-          ${
-            !isSelf
-              ? `<button type="button" onclick="deleteAdminAccount('${escapeHtml(u.id)}')" class="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-extrabold cursor-pointer">حذف</button>`
-              : ""
-          }
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onclick="startEditAdminUser('${escapeHtml(u.id)}')"
+              class="px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-extrabold cursor-pointer"
+            >
+              ✏️ تعديل
+            </button>
+            ${
+              !isSelf
+                ? `
+                  <button
+                    type="button"
+                    onclick="toggleAdminUserActive('${escapeHtml(u.id)}', ${!isActive})"
+                    class="px-3 py-1.5 rounded-xl ${isActive ? "bg-slate-200 hover:bg-slate-300 text-slate-800" : "bg-emerald-600 hover:bg-emerald-700 text-white"} text-xs font-extrabold cursor-pointer"
+                  >
+                    ${isActive ? "تعطيل" : "تفعيل"}
+                  </button>
+                  <button
+                    type="button"
+                    onclick="deleteAdminAccount('${escapeHtml(u.id)}')"
+                    class="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-extrabold cursor-pointer"
+                  >
+                    حذف
+                  </button>
+                `
+                : ""
+            }
+          </div>
         </div>
       `;
     })
@@ -395,35 +624,75 @@ async function createAdminAccount(event) {
   const displayName = document.getElementById("new-user-display-name")?.value.trim() || "";
   const username = document.getElementById("new-user-username")?.value.trim() || "";
   const password = document.getElementById("new-user-password")?.value || "";
+  const role = normalizeAdminRole(document.getElementById("new-user-role")?.value || "staff");
+  const isActive = document.getElementById("new-user-active")?.checked !== false;
 
-  if (!username || !password) {
-    showToast("يرجى إدخال اسم المستخدم وكلمة المرور");
+  if (!username) {
+    showToast("يرجى إدخال اسم المستخدم");
+    return;
+  }
+  if (!editingAdminUserId && !password) {
+    showToast("يرجى إدخال كلمة المرور للحساب الجديد");
     return;
   }
 
+  const bodyPayload = {
+    displayName: displayName || username,
+    fullName: displayName || username,
+    username,
+    role,
+    isActive,
+    ...(password ? { password } : {})
+  };
+
   try {
-    await apiRequest("/api/users", {
-      method: "POST",
-      body: JSON.stringify({
-        displayName: displayName || username,
-        username,
-        password
-      })
-    });
-    document.getElementById("new-user-display-name").value = "";
-    document.getElementById("new-user-username").value = "";
-    document.getElementById("new-user-password").value = "";
-    await fetchAdminUsers();
-    showToast("تم إضافة الحساب الجديد بنجاح");
+    if (editingAdminUserId) {
+      try {
+        await apiRequest(`/api/auth/users/${encodeURIComponent(editingAdminUserId)}`, {
+          method: "PATCH",
+          body: JSON.stringify(bodyPayload)
+        });
+      } catch (_) {
+        await apiRequest(`/api/users/${encodeURIComponent(editingAdminUserId)}`, {
+          method: "PATCH",
+          body: JSON.stringify(bodyPayload)
+        });
+      }
+      resetAdminUserForm();
+      await fetchAdminUsers();
+      showToast("تم تعديل حساب الموظف وصلاحياته بنجاح");
+    } else {
+      try {
+        await apiRequest("/api/auth/users", {
+          method: "POST",
+          body: JSON.stringify(bodyPayload)
+        });
+      } catch (_) {
+        await apiRequest("/api/users", {
+          method: "POST",
+          body: JSON.stringify(bodyPayload)
+        });
+      }
+      resetAdminUserForm();
+      await fetchAdminUsers();
+      showToast("تم إضافة الحساب الجديد بنجاح");
+    }
   } catch (err) {
-    showToast(err.message || "تعذر إضافة الحساب");
+    showToast(err.message || "تعذر حفظ بيانات الحساب");
   }
 }
 
 async function deleteAdminAccount(userId) {
   if (!userId) return;
   try {
-    await apiRequest(`/api/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
+    try {
+      await apiRequest(`/api/auth/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
+    } catch (_) {
+      await apiRequest(`/api/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
+    }
+    if (String(editingAdminUserId) === String(userId)) {
+      resetAdminUserForm();
+    }
     await fetchAdminUsers();
     showToast("تم حذف الحساب");
   } catch (err) {
@@ -447,6 +716,8 @@ function switchPortal(portal) {
     custSec.classList.add("hidden");
     adminBtn.className = "px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition bg-amber-400 text-slate-950 shadow cursor-pointer";
     custBtn.className = "px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold transition text-slate-200 hover:bg-white/10 cursor-pointer";
+    ntEnsureAccountAndRoleManagementUI();
+    syncAdminSessionBadge();
     renderBookingsList();
   } else {
     adminSec.classList.add("hidden");
@@ -4993,5 +5264,128 @@ if (_origRenderDestSections5Attr) {
     _origRenderDestSections5Attr.call(this, city, safeData);
     ntRenderFourLandmarksGrid(city, list4);
     ntRenderFiveActivitiesGrid(city, list5);
+  };
+}
+
+// =======================================================================
+// واجهة تعديل الحساب الحالي وإدارة الموظفين والصلاحيات في لوحة الإدارة
+// =======================================================================
+function ntEnsureAccountAndRoleManagementUI() {
+  const adminSec = document.getElementById("admin-section");
+  if (!adminSec) return;
+
+  const userInput = document.getElementById("new-user-username");
+  const passInput = document.getElementById("new-user-password");
+  const usersListEl = document.getElementById("admin-users-list");
+  const userForm = userInput ? userInput.closest("form") : null;
+
+  // إضافة حقل الدور (الصلاحية) وخيار التفعيل داخل نموذج إدارة الموظفين إذا لم يكونا موجودين
+  if (userForm && !document.getElementById("new-user-role")) {
+    const roleBox = document.createElement("div");
+    roleBox.className = "grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3";
+    roleBox.innerHTML = `
+      <div>
+        <label class="block text-xs font-extrabold text-slate-700 mb-1">الدور / الصلاحية</label>
+        <select id="new-user-role" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-bold bg-white">
+          <option value="staff">موظف حجوزات (إضافة وتعديل الحجوزات)</option>
+          <option value="admin">مدير نظام (صلاحية كاملة وإدارة الحسابات)</option>
+          <option value="viewer">مشاهد (اطلاع وعرض فقط)</option>
+        </select>
+      </div>
+      <div class="flex items-end pb-1">
+        <label class="inline-flex items-center gap-2 text-xs sm:text-sm font-extrabold text-slate-800 cursor-pointer select-none">
+          <input id="new-user-active" type="checkbox" checked class="w-4 h-4 rounded border-slate-300 text-brand-700" />
+          <span>الحساب مفعّل ونشط</span>
+        </label>
+      </div>
+    `;
+    const anchorEl = passInput?.closest("div") || userInput.closest("div");
+    if (anchorEl && anchorEl.parentElement === userForm) {
+      anchorEl.insertAdjacentElement("afterend", roleBox);
+    } else {
+      userForm.appendChild(roleBox);
+    }
+
+    // تحديث زر الإرسال وأزرار التعديل/الإلغاء
+    const submitBtn = userForm.querySelector("button[type='submit']");
+    if (submitBtn) {
+      submitBtn.id = "admin-user-submit-btn";
+      submitBtn.textContent = "➕ إضافة حساب موظف";
+    }
+    if (!document.getElementById("admin-user-cancel-edit-btn")) {
+      const cancelBtn = document.createElement("button");
+      cancelBtn.id = "admin-user-cancel-edit-btn";
+      cancelBtn.type = "button";
+      cancelBtn.onclick = resetAdminUserForm;
+      cancelBtn.className = "hidden px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs sm:text-sm font-extrabold cursor-pointer";
+      cancelBtn.textContent = "إلغاء التعديل";
+      if (submitBtn) {
+        submitBtn.insertAdjacentElement("afterend", cancelBtn);
+      }
+    }
+  }
+
+  // إضافة بطاقة تعديل بيانات الحساب الحالي (اسم المستخدم، الاسم الظاهر، كلمة المرور الحالية والجديدة)
+  const manageContainer = usersListEl?.closest("section, div.rounded-3xl, div.bg-white") || userForm?.parentElement;
+  if (manageContainer && !document.getElementById("nt-current-account-edit-card")) {
+    const profileCard = document.createElement("div");
+    profileCard.id = "nt-current-account-edit-card";
+    profileCard.className = "mb-5 p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3";
+    profileCard.innerHTML = `
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 class="text-sm font-black text-slate-900">🔐 تعديل بيانات الحساب الحالي</h4>
+          <p class="text-[11px] font-bold text-slate-500">تغيير اسم المستخدم أو كلمة المرور للحساب المسجّل حالياً</p>
+        </div>
+        <span id="current-account-role" class="px-3 py-1 rounded-full bg-brand-100 text-brand-900 text-xs font-black">مدير نظام (صلاحية كاملة)</span>
+      </div>
+      <form onsubmit="updateCurrentAdminAccount(event)" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div>
+          <label class="block text-[11px] font-extrabold text-slate-700 mb-1">اسم المستخدم الحالي / الجديد</label>
+          <input id="current-account-username" type="text" required placeholder="admin" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm font-extrabold bg-white" dir="ltr" />
+        </div>
+        <div>
+          <label class="block text-[11px] font-extrabold text-slate-700 mb-1">الاسم الظاهر</label>
+          <input id="current-account-display-name" type="text" placeholder="مدير النظام" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm font-bold bg-white" />
+        </div>
+        <div>
+          <label class="block text-[11px] font-extrabold text-slate-700 mb-1">كلمة المرور الحالية</label>
+          <input id="current-account-current-password" type="password" placeholder="أدخل كلمة المرور الحالية" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm font-bold bg-white" />
+        </div>
+        <div>
+          <label class="block text-[11px] font-extrabold text-slate-700 mb-1">كلمة المرور الجديدة (اختياري)</label>
+          <input id="current-account-new-password" type="password" placeholder="اتركها فارغة إذا لا تريد تغييرها" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm font-bold bg-white" />
+        </div>
+        <div class="sm:col-span-2 pt-1 flex justify-end">
+          <button type="submit" class="px-4 py-2 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-xs sm:text-sm font-extrabold shadow-xs transition cursor-pointer">
+            💾 حفظ تعديل الحساب الحالي
+          </button>
+        </div>
+      </form>
+    `;
+    manageContainer.insertBefore(profileCard, manageContainer.firstChild);
+  }
+}
+
+// منع التعديل أو الحذف إذا كان الدور مشاهد فقط (viewer)
+const _origSaveBookingRoleGuard = typeof saveBooking === "function" ? saveBooking : null;
+if (_origSaveBookingRoleGuard) {
+  saveBooking = async function() {
+    if (normalizeAdminRole(currentAdminAccount?.role) === "viewer") {
+      showToast("صلاحية حسابك الحالية (مشاهد) تسمح بالعرض فقط");
+      return;
+    }
+    return _origSaveBookingRoleGuard.apply(this, arguments);
+  };
+}
+
+const _origDeleteBookingRoleGuard = typeof deleteBooking === "function" ? deleteBooking : null;
+if (_origDeleteBookingRoleGuard) {
+  deleteBooking = async function() {
+    if (normalizeAdminRole(currentAdminAccount?.role) === "viewer") {
+      showToast("صلاحية حسابك الحالية (مشاهد) تسمح بالعرض فقط");
+      return;
+    }
+    return _origDeleteBookingRoleGuard.apply(this, arguments);
   };
 }
