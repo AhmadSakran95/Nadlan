@@ -4,7 +4,12 @@
 const STORAGE_KEY = "ndl_bookings_v1";
 const DEST_CACHE_PREFIX = "ndl_dest_info_v1_";
 const GEMINI_MODEL = "gemini-2.5-flash";
-const ADMIN_CODE = "NADLAN0105"; // غيّر هذا الكود إلى كود الإدارة الخاص بك
+const ADMIN_TOKEN_STORAGE_KEY = "ndl_admin_session_token_v1";
+let adminSessionToken = "";
+
+try {
+  adminSessionToken = sessionStorage.getItem(ADMIN_TOKEN_STORAGE_KEY) || "";
+} catch (_) {}
 
 const AIRPORT_TO_CITY = {
   BUS: "باتومي",
@@ -213,10 +218,12 @@ function parseJsonLoose(rawText) {
 // إدارة الحجوزات عبر قاعدة بيانات Railway PostgreSQL
 // =======================================================================
 async function apiRequest(url, options = {}) {
+  const authHeaders = adminSessionToken ? { "x-admin-token": adminSessionToken } : {};
   const response = await fetch(url, {
     ...options,
     headers: {
       "Content-Type": "application/json",
+      ...authHeaders,
       ...(options.headers || {})
     }
   });
@@ -292,16 +299,40 @@ function submitAdminCode(event) {
   const errEl = document.getElementById("admin-code-error");
   const entered = (input?.value || "").trim();
 
-  if (entered === ADMIN_CODE) {
-    adminUnlocked = true;
-    closeAdminCodeModal();
-    switchPortal("admin");
-    showToast("تم فتح قسم الإدارة");
-  } else if (errEl) {
-    errEl.classList.remove("hidden");
+  if (!entered) {
+    if (errEl) {
+      errEl.textContent = "يرجى إدخال رمز الإدارة.";
+      errEl.classList.remove("hidden");
+    }
+    return;
   }
-}
 
+  fetch("/api/admin/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: entered })
+  })
+    .then(async (res) => {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.token) {
+        throw new Error(data.error || "رمز الإدارة غير صحيح");
+      }
+      adminSessionToken = data.token;
+      adminUnlocked = true;
+      try {
+        sessionStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, adminSessionToken);
+      } catch (_) {}
+      closeAdminCodeModal();
+      switchPortal("admin");
+      showToast("تم التحقق من السيرفر وفتح قسم الإدارة");
+    })
+    .catch((err) => {
+      if (errEl) {
+        errEl.textContent = err.message || "رمز الإدارة غير صحيح.";
+        errEl.classList.remove("hidden");
+      }
+    });
+}
 function switchPortal(portal) {
   if (portal === "admin" && !adminUnlocked) {
     openAdminCodeModal();
