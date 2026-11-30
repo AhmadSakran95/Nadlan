@@ -3540,10 +3540,9 @@ function ntHasNonArabicCuisineConflict(item) {
   return hasNonArabic && !hasExplicitArabicIdentity;
 }
 
-// صرامة كاملة: يُعتبر المطعم عربياً إذا أكد Gemini/المصدر أنه عربي (isArabic) أو كان اسمه/تصنيفه عربياً صريحاً بدون تعارض
+// صرامة كاملة: يُعتبر المطعم عربياً فقط إذا كان اسمه أو مطبخه/تصنيفه يدل بوضوح على مطبخ عربي ولا يحمل تعارض مطبخ غير عربي
 function ntIsStrictArabicRestaurant(item) {
   if (!item || ntHasNonArabicCuisineConflict(item)) return false;
-  if (item.isArabic === true || item.sourceType === "arabic") return true;
   const { name, cats } = ntGetRestaurantCombinedText(item);
   return NT_ARABIC_CUISINE_KEYWORDS.some((kw) => name.includes(kw) || cats.includes(kw));
 }
@@ -3723,7 +3722,7 @@ async function fetchHalalRestaurantsFromFoursquare(city) {
   const cleanCity = String(city || "").trim();
   if (!cleanCity) return [];
 
-  const cacheKey = `nt_gemini_verified_restaurants_v6_${cleanCity.toLowerCase()}`;
+  const cacheKey = `nt_verified_restaurants_v5_${cleanCity.toLowerCase()}`;
   const cached = halalPlacesCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < HALAL_CACHE_TTL_MS && Array.isArray(cached.items)) {
     return cached.items;
@@ -3747,38 +3746,28 @@ async function fetchHalalRestaurantsFromFoursquare(city) {
   };
 
   try {
-    // 1) طلب موحد سريع عبر السيرفر (Gemini + بحث Google الحي): يجلب المطاعم العربية الحقيقية أولاً ثم الحلال
-    const unifiedRaw = await ntQueryRestaurantsEndpoint(cleanCity, "arabic and halal restaurants", 14, "all");
-    const formattedUnified = ntFormatRestaurantItems(unifiedRaw, cleanCity, "all");
+    // 1) الأولوية الأولى القصوى: المطاعم العربية الصارمة والمفتوحة فقط
+    const arabicRaw = await ntQueryRestaurantsEndpoint(cleanCity, "arabic restaurant", 15, "arabic");
+    const rankedArabicRaw = [...arabicRaw]
+      .filter((item) => !ntIsRestaurantPermanentlyClosed(item) && ntIsStrictArabicRestaurant(item))
+      .map((item, idx) => ({ item, idx, score: ntScoreArabicRestaurant(item) }))
+      .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
+      .map((entry) => entry.item);
 
-    pushUnique(arabicList, formattedUnified.filter((r) => r.sourceType === "arabic"));
-    pushUnique(halalList, formattedUnified.filter((r) => r.sourceType !== "arabic"));
+    pushUnique(arabicList, ntFormatRestaurantItems(rankedArabicRaw, cleanCity, "arabic"));
 
-    // 2) في حال نقص النتائج نطلب بحثاً مخصصاً للمطاعم العربية ثم الحلال
-    if (arabicList.length < 3) {
-      const arabicRaw = await ntQueryRestaurantsEndpoint(cleanCity, "arabic restaurant", 10, "arabic");
-      const rankedArabicRaw = [...arabicRaw]
-        .filter((item) => !ntIsRestaurantPermanentlyClosed(item) && ntIsStrictArabicRestaurant(item))
-        .map((item, idx) => ({ item, idx, score: ntScoreArabicRestaurant(item) }))
-        .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
-        .map((entry) => entry.item);
-
-      pushUnique(arabicList, ntFormatRestaurantItems(rankedArabicRaw, cleanCity, "arabic"));
-
-      if (arabicList.length < 3) {
-        const geminiArabic = await ntFetchVerifiedRestaurantsViaGeminiSearch(cleanCity, "arabic");
-        pushUnique(arabicList, geminiArabic);
-      }
+    if (arabicList.length < 5) {
+      const geminiArabic = await ntFetchVerifiedRestaurantsViaGeminiSearch(cleanCity, "arabic");
+      pushUnique(arabicList, geminiArabic);
     }
 
-    if (arabicList.length + halalList.length < 5) {
-      const halalRaw = await ntQueryRestaurantsEndpoint(cleanCity, "halal restaurant", 10, "halal");
-      pushUnique(halalList, ntFormatRestaurantItems(halalRaw, cleanCity, "halal"));
+    // 2) الأولوية الثانية: المطاعم الحلال المفتوحة بعد المطاعم العربية
+    const halalRaw = await ntQueryRestaurantsEndpoint(cleanCity, "halal restaurant", 15, "halal");
+    pushUnique(halalList, ntFormatRestaurantItems(halalRaw, cleanCity, "halal"));
 
-      if (arabicList.length + halalList.length < 5) {
-        const geminiHalal = await ntFetchVerifiedRestaurantsViaGeminiSearch(cleanCity, "halal");
-        pushUnique(halalList, geminiHalal);
-      }
+    if (arabicList.length + halalList.length < 5) {
+      const geminiHalal = await ntFetchVerifiedRestaurantsViaGeminiSearch(cleanCity, "halal");
+      pushUnique(halalList, geminiHalal);
     }
 
     const mergedOrdered = [...arabicList, ...halalList];
