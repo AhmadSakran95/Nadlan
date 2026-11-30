@@ -328,7 +328,7 @@ const ACTIVITIES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 app.get("/api/activities", async (req, res) => {
   try {
     const city = String(req.query.city || "").trim();
-    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5, 1), 12);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 9, 1), 12);
     if (!city) return res.status(400).json({ error: "يرجى تحديد اسم المدينة (city)." });
 
     const cacheKey = `${city.toLowerCase()}__${limit}`;
@@ -341,23 +341,24 @@ app.get("/api/activities", async (req, res) => {
     if (!fsqKey) return res.status(503).json({ error: "FOURSQUARE_API_KEY غير مضبوط في Railway." });
 
     const auth = /^Bearer\s+/i.test(fsqKey.trim()) ? fsqKey.trim() : `Bearer ${fsqKey.trim()}`;
-    const searchTerms = [
-      "tourist attraction",
-      "museum",
-      "historic landmark",
-      "amusement park"
+    // Use Foursquare's parent category IDs first; broad English text searches alone
+    // can miss attractions, especially when the local place category is not named in English.
+    const categorySearches = [
+      { label: "Landmarks and Outdoors", ids: "4d4b7105d754a06377d81259" },
+      { label: "Arts and Entertainment", ids: "4d4b7104d754a06370d81259" },
+      { label: "Events", ids: "4d4b7105d754a06373d81259" },
+      { label: "Sports and Recreation", ids: "4f4528bc4b90abdf24c9de85" }
     ];
+    const textSearches = ["tourist attraction", "landmark", "museum", "park", "things to do"];
     const allPlaces = [];
     const seen = new Set();
+    const upstreamErrors = [];
 
-    for (const term of searchTerms) {
-      if (allPlaces.length >= limit * 2) break;
+    async function runSearch(params, label) {
       const url = new URL("https://places-api.foursquare.com/places/search");
-      url.searchParams.set("query", term);
-      url.searchParams.set("near", city);
-      url.searchParams.set("limit", String(Math.min(limit, 10)));
-      url.searchParams.set("fields", "fsq_id,name,rating,categories,location,geocodes");
-
+      for (const [key, value] of Object.entries(params)) {
+        if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, String(value));
+      }
       const response = await fetch(url.toString(), {
         headers: {
           Authorization: auth,
@@ -367,30 +368,31 @@ app.get("/api/activities", async (req, res) => {
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        console.warn(`Foursquare activities (${term}) returned ${response.status}:`, data?.message || "");
-        if (response.status === 401 || response.status === 403 || response.status === 429) break;
-        continue;
+        const detail = String(data?.message || data?.error || `HTTP ${response.status}`).slice(0, 250);
+        upstreamErrors.push({ search: label, status: response.status, message: detail });
+        console.warn(`Foursquare activities (${label}) returned ${response.status}:`, detail);
+        return { stop: [401, 403, 429].includes(response.status), results: [] };
       }
+      return { stop: false, results: Array.isArray(data?.results) ? data.results : [] };
+    }
 
-      for (const place of Array.isArray(data?.results) ? data.results : []) {
+    function addPlaces(places) {
+      for (const place of places) {
         const name = String(place?.name || "").trim();
-        const fsqId = String(place?.fsq_id || `${name}__${place?.location?.formatted_address || ""}`);
-        if (!name || seen.has(fsqId)) continue;
-
+        const placeId = String(place?.fsq_place_id || place?.fsq_id || `${name}__${place?.location?.formatted_address || ""}`);
+        if (!name || seen.has(placeId)) continue;
         const categories = Array.isArray(place.categories) ? place.categories.map((c) => c?.name).filter(Boolean) : [];
         const categoryText = categories.join("، ");
         const reject = /restaurant|cafe|coffee|bar|food|مطعم|مقهى|كافيه|طعام|بار/i.test(`${name} ${categoryText}`);
         if (reject) continue;
-
-        seen.add(fsqId);
+        seen.add(placeId);
         const loc = place.location || {};
         const area = loc.neighborhood || loc.locality || loc.formatted_address || city;
-        const lat = place.geocodes?.main?.latitude;
-        const lng = place.geocodes?.main?.longitude;
+        const lat = place.geocodes?.main?.latitude ?? place.latitude;
+        const lng = place.geocodes?.main?.longitude ?? place.longitude;
         const mapUrl = typeof lat === "number" && typeof lng === "number"
           ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`
           : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${area} ${city}`)}`;
-
         allPlaces.push({
           name,
           rating: typeof place.rating === "number"
@@ -404,13 +406,54 @@ app.get("/api/activities", async (req, res) => {
       }
     }
 
+    for (const item of categorySearches) {
+      if (allPlaces.length >= limit) break;
+      const result = await runSearch({
+        near: city,
+        fsq_category_ids: item.ids,
+        limit: Math.min(limit, 50),
+        sort: "POPULARITY",
+        fields: "fsq_place_id,name,rating,categories,location,geocodes"
+      }, item.label);
+      addPlaces(result.results);
+      if (result.stop) break;
+    }
+
+    // Text search is a secondary pass to supplement category matches.
+    if (allPlaces.length < limit && !upstreamErrors.some((e) => [401, 403, 429].includes(e.status))) {
+      for (const term of textSearches) {
+        if (allPlaces.length >= limit) break;
+        const result = await runSearch({
+          query: term,
+          near: city,
+          limit: Math.min(limit, 50),
+          sort: "POPULARITY",
+          fields: "fsq_place_id,name,rating,categories,location,geocodes"
+        }, term);
+        addPlaces(result.results);
+        if (result.stop) break;
+      }
+    }
+
     const activities = allPlaces.slice(0, limit);
     if (!activities.length) {
-      return res.status(404).json({ error: `لم يعثر Foursquare على أماكن سياحية أو فعاليات في ${city}.` });
+      if (upstreamErrors.length) {
+        const first = upstreamErrors[0];
+        return res.status(first.status === 401 || first.status === 403 ? 502 : first.status === 429 ? 503 : 502).json({
+          error: "Foursquare رفض طلب البحث أو تعذّر إكماله.",
+          foursquareStatus: first.status,
+          details: upstreamErrors
+        });
+      }
+      return res.status(404).json({
+        error: `لم يعثر Foursquare على أماكن سياحية أو فعاليات في ${city}.`,
+        searchedCategories: categorySearches.map((x) => x.label),
+        searchedTerms: textSearches
+      });
     }
 
     activitiesCache.set(cacheKey, { ts: Date.now(), activities });
-    return res.json({ ok: true, cached: false, source: "foursquare", activities });
+    return res.json({ ok: true, cached: false, source: "foursquare", count: activities.length, activities });
   } catch (error) {
     console.error("Foursquare activities error:", error);
     return res.status(500).json({ error: "حدث خطأ أثناء جلب الأماكن السياحية من Foursquare." });
