@@ -4334,7 +4334,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
 
 // =======================================================================
-// ثيمان فقط: (1) كحلي مع أبيض وذهبي  |  (2) لاكشري
+// ثيمان فقط: (1) كحلي مع أبيض وذهبي  |  (2) كريمي وأسود وبرونزي (ألوان الصورة)
 // وإخفاء الشريط السفلي داخل قسم الإدارة
 // =======================================================================
 const NT_THEMES = {
@@ -4392,24 +4392,38 @@ const NT_THEMES = {
       }
     `
   },
-  luxury: {
-    id: "luxury",
-    label: "لاكشري",
-    icon: "👑",
-    styleId: "nt-theme-style-luxury",
+  cream_bronze: {
+    id: "cream_bronze",
+    label: "كريمي وبرونزي",
+    icon: "✨",
+    styleId: "nt-theme-style-cream-bronze",
     css: `
       body {
-        background: radial-gradient(circle at top, #1c1917 0%, #0c0a09 65%) !important;
-        color: #fafaf9 !important;
+        background-color: #F7F5EE !important;
+        color: #111111 !important;
+      }
+      header,
+      nav.bg-slate-950,
+      .bg-gradient-to-l.from-slate-950,
+      .bg-gradient-to-br.from-slate-900 {
+        background: #0B0B0B !important;
+        color: #FFFFFF !important;
+        border-color: rgba(154, 114, 58, 0.45) !important;
       }
       #customer-dashboard .bg-white,
+      #customer-dashboard .bg-white.rounded-3xl,
+      #customer-dashboard .bg-white.rounded-2xl {
+        background-color: #FFFFFF !important;
+        color: #111111 !important;
+        border-color: #E7E1D3 !important;
+      }
       #customer-dashboard .bg-slate-50,
       #customer-dashboard .bg-slate-50\/70,
       #customer-dashboard .bg-sky-50\/70,
       #customer-dashboard .bg-indigo-50\/60 {
-        background-color: rgba(28, 25, 23, 0.92) !important;
-        color: #fafaf9 !important;
-        border-color: rgba(212, 175, 55, 0.28) !important;
+        background-color: #FBF9F4 !important;
+        color: #111111 !important;
+        border-color: #E6DFD1 !important;
       }
       #customer-dashboard h1,
       #customer-dashboard h2,
@@ -4418,61 +4432,76 @@ const NT_THEMES = {
       #customer-dashboard .text-slate-900,
       #customer-dashboard .text-slate-950,
       #customer-dashboard .text-slate-800 {
-        color: #fafaf9 !important;
+        color: #111111 !important;
       }
       #customer-dashboard .text-slate-600,
       #customer-dashboard .text-slate-500,
       #customer-dashboard .text-slate-700 {
-        color: #d6d3d1 !important;
+        color: #5C5549 !important;
       }
       #customer-dashboard .text-brand-800,
       #customer-dashboard .text-brand-900,
       #customer-dashboard .text-sky-900,
-      #customer-dashboard .text-indigo-900 {
-        color: #f3d27a !important;
+      #customer-dashboard .text-indigo-900,
+      #customer-dashboard .text-amber-300 {
+        color: #9A723A !important;
       }
       #customer-dashboard .bg-brand-700,
-      #customer-dashboard .bg-brand-800 {
-        background: linear-gradient(135deg, #d4af37, #a16207) !important;
-        color: #0c0a09 !important;
+      #customer-dashboard .bg-brand-800,
+      #customer-dashboard .bg-amber-400 {
+        background: #111111 !important;
+        color: #D4AF6A !important;
+        border: 1px solid #9A723A !important;
+      }
+      #customer-dashboard .bg-brand-100,
+      #customer-dashboard .bg-amber-100,
+      #customer-dashboard .bg-sky-100,
+      #customer-dashboard .bg-indigo-100 {
+        background-color: #F3ECE0 !important;
+        color: #8C642E !important;
+        border-color: #DFD2BC !important;
       }
       #nt-v3-whatsapp-bottom-bar {
-        background: rgba(12, 10, 9, 0.95) !important;
-        border-top-color: rgba(212, 175, 55, 0.4) !important;
+        background: rgba(255, 255, 255, 0.96) !important;
+        border-top-color: #E5DEC9 !important;
       }
       .nt-v3-nav-btn {
-        color: #e7e5e4 !important;
+        color: #111111 !important;
       }
       .nt-v3-nav-btn:hover {
-        background: rgba(212, 175, 55, 0.14) !important;
+        background: #F3ECE0 !important;
       }
       .nt-v3-nav-btn.bg-brand-700 {
-        background: linear-gradient(135deg, #f3d27a, #c59b27) !important;
-        color: #0c0a09 !important;
-        box-shadow: 0 6px 20px rgba(212, 175, 55, 0.35) !important;
+        background: #111111 !important;
+        color: #D4AF6A !important;
+        box-shadow: 0 6px 18px rgba(17, 17, 17, 0.22) !important;
       }
       #nt-v3-bar-chat-btn {
-        background: linear-gradient(135deg, #292524, #0c0a09) !important;
-        color: #f3d27a !important;
-        border-color: #f3d27a !important;
-        box-shadow: 0 0 0 2px #d4af37, 0 10px 24px rgba(0, 0, 0, 0.5) !important;
+        background: #111111 !important;
+        color: #D4AF6A !important;
+        border-color: #FFFFFF !important;
+        box-shadow: 0 0 0 2px #9A723A, 0 10px 24px rgba(17, 17, 17, 0.28) !important;
+      }
+      #nt-chat-nudge-pill > div {
+        background: #111111 !important;
+        color: #E2C285 !important;
+        border-color: #9A723A !important;
+      }
+      #nt-chat-nudge-pill > div > span {
+        background: #111111 !important;
+        border-color: #9A723A !important;
       }
       #nt-floating-chat-popup {
-        background-color: #141210 !important;
-        color: #fafaf9 !important;
-        border-color: rgba(212, 175, 55, 0.4) !important;
+        background-color: #FFFFFF !important;
+        color: #111111 !important;
+        border-color: #E5DEC9 !important;
       }
       #nt-popup-chat-body {
-        background-color: #1c1917 !important;
+        background-color: #F7F5EE !important;
       }
-      #nt-floating-chat-popup .bg-white {
-        background-color: #292524 !important;
-        color: #fafaf9 !important;
-        border-color: rgba(212, 175, 55, 0.25) !important;
-      }
-      #nt-floating-chat-popup .text-slate-800,
-      #nt-floating-chat-popup .text-slate-950 {
-        color: #fafaf9 !important;
+      #nt-floating-chat-popup .bg-gradient-to-l {
+        background: #111111 !important;
+        color: #FFFFFF !important;
       }
     `
   }
