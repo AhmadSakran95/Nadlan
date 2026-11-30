@@ -173,183 +173,149 @@ app.get("/api/rates", async (req, res) => {
 const halalCache = new Map();
 const HALAL_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 ساعات
 
+function parseJsonLoose(rawText) {
+  if (!rawText) return null;
+  const cleaned = String(rawText).replace(/```json\s*/gi, "").replace(/```\s*/g, "").trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch (_) {
+    const match = cleaned.match(/\{[\s\S]*\}/);
+    if (!match) return null;
+    try { return JSON.parse(match[0]); } catch (__) { return null; }
+  }
+}
+
 async function fetchHalalRestaurantsFromAI(city, limit, mode = "halal", query = "") {
-  const geminiKey = process.env.GEMINI_API_KEY;
   const groqKey = process.env.GROQ_API_KEY;
-  if (!geminiKey && !groqKey) return null;
+  const geminiKey = process.env.GEMINI_API_KEY;
+  if (!groqKey && !geminiKey) return null;
 
   const isArabicMode = mode === "arabic" || /arabic|عربي|عربية/i.test(query);
   const prompt = isArabicMode
-    ? `أعطني قائمة بأشهر ${limit} مطاعم عربية حقيقية وموثوقة ومفتوحة حالياً للسياح في مدينة "${city}".
-اشترط أن تكون مطاعم عربية حقيقية (شامي، لبناني، سوري، فلسطيني، مصري، يمني، مغربي، عراقي، أو مأكولات عربية أصيلة) وليست هندية أو تايلندية أو صينية أو تركية أو إيطالية أو برجر.
-أعد النتيجة بصيغة JSON فقط بدون أي شرح إضافي بالشكل التالي:
-{
-  "restaurants": [
-    { "name": "اسم المطعم العربي", "rating": "4.7 ★", "cuisine": "مأكولات عربية أو شامي أو لبناني", "address": "العنوان أو الحي في ${city}", "isArabic": true }
-  ]
-}`
-    : `أعطني قائمة بأشهر ${limit} مطاعم حلال حقيقية وموثوقة ومفتوحة حالياً للسياح في مدينة "${city}".
-أعد النتيجة بصيغة JSON فقط بدون أي شرح إضافي بالشكل التالي:
-{
-  "restaurants": [
-    { "name": "اسم المطعم الحلال", "rating": "4.7 ★", "cuisine": "نوع المطبخ الفعلي", "address": "العنوان أو الحي في ${city}", "isArabic": false }
-  ]
-}`;
+    ? `أعطني أسماء مطاعم عربية حقيقية في مدينة "${city}" فقط (شامي، لبناني، سوري، فلسطيني، مصري، يمني، مغربي، عراقي). لا تخترع أسماء. أعد JSON فقط: {"restaurants":[{"name":"اسم المطعم","rating":"غير متوفر","cuisine":"نوع المطبخ","address":"المنطقة أو العنوان","isArabic":true}]} عدد النتائج حتى ${limit}. إذا لم تكن متأكداً من وجود مطعم، لا تدرجه.`
+    : `أعطني أسماء مطاعم حلال حقيقية في مدينة "${city}" فقط. لا تخترع أسماء ولا تدّعِ أن الحلال مؤكد إذا لم يكن موثقاً. أعد JSON فقط: {"restaurants":[{"name":"اسم المطعم","rating":"غير متوفر","cuisine":"نوع المطبخ","address":"المنطقة أو العنوان","isArabic":false}]} عدد النتائج حتى ${limit}. إذا لم تكن متأكداً من وجود مطعم، لا تدرجه.`;
 
   const geminiBody = {
     contents: [{ role: "user", parts: [{ text: prompt }] }],
-    generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
+    generationConfig: { responseMimeType: "application/json", temperature: 0.1 }
   };
 
-  let rawText = "";
+  // ترتيب الأولوية المطلوب: Groq ثم Gemini ثم Foursquare (يتم استدعاء Foursquare في المسار).
+  if (groqKey) {
+    try {
+      const groqRes = await callGroqFallback(geminiBody, groqKey);
+      const groqText = groqRes?.geminiFormatted?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      if (groqRes.ok && groqText) {
+        const parsed = parseJsonLoose(groqText);
+        const list = Array.isArray(parsed?.restaurants) ? parsed.restaurants : [];
+        if (list.length) return normalizeAIRestaurants(list, city, limit, isArabicMode);
+      }
+    } catch (error) {
+      console.warn("Groq restaurants failed:", error.message);
+    }
+  }
 
   if (geminiKey) {
     try {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiKey)}`;
-      const gRes = await fetch(endpoint, {
+      const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(geminiBody)
       });
-      const gData = await gRes.json().catch(() => ({}));
-      if (gRes.ok) {
-        rawText = gData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-      }
-    } catch (_) {}
-  }
-
-  if (!rawText && groqKey) {
-    const groqRes = await callGroqFallback(geminiBody, groqKey);
-    if (groqRes.ok) {
-      rawText = groqRes.geminiFormatted?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const data = await response.json().catch(() => ({}));
+      const rawText = response.ok ? data?.candidates?.[0]?.content?.parts?.[0]?.text || "" : "";
+      const parsed = parseJsonLoose(rawText);
+      const list = Array.isArray(parsed?.restaurants) ? parsed.restaurants : [];
+      if (list.length) return normalizeAIRestaurants(list, city, limit, isArabicMode);
+      if (!response.ok) console.warn("Gemini restaurants failed:", response.status);
+    } catch (error) {
+      console.warn("Gemini restaurants failed:", error.message);
     }
   }
 
-  if (!rawText) return null;
+  return null;
+}
 
-  try {
-    const cleaned = rawText.replace(/```json|```/gi, "").trim();
-    const parsed = JSON.parse(cleaned);
-    const list = Array.isArray(parsed?.restaurants) ? parsed.restaurants : [];
-    if (!list.length) return null;
-
-    return list.slice(0, limit).map((item, idx) => {
-      const name = String(item?.name || (isArabicMode ? `مطعم عربي ${idx + 1}` : `مطعم حلال ${idx + 1}`)).trim();
-      const address = String(item?.address || item?.cuisine || city).trim();
-      const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${address} ${city}`)}`;
-      return {
-        name,
-        rating: String(item?.rating || "4.6 ★").trim(),
-        cuisine: String(item?.cuisine || (isArabicMode ? "مأكولات عربية" : "مأكولات حلال")).trim(),
-        address,
-        isArabic: Boolean(isArabicMode || item?.isArabic === true),
-        mapUrl
-      };
-    });
-  } catch (_) {
-    return null;
-  }
+function normalizeAIRestaurants(list, city, limit, isArabicMode) {
+  return list.slice(0, limit).filter((item) => item && typeof item.name === "string" && item.name.trim()).map((item) => {
+    const name = item.name.trim();
+    const address = String(item.address || item.cuisine || city).trim();
+    return {
+      name,
+      rating: String(item.rating || "غير متوفر").trim(),
+      cuisine: String(item.cuisine || (isArabicMode ? "مأكولات عربية" : "نوع المطبخ غير محدد")).trim(),
+      address,
+      isArabic: Boolean(isArabicMode || item.isArabic === true),
+      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${address} ${city}`)}`
+    };
+  });
 }
 
 app.get("/api/halal-restaurants", async (req, res) => {
   try {
     const city = String(req.query.city || "").trim();
     const mode = String(req.query.mode || "").trim().toLowerCase();
-    const query = String(req.query.query || (mode === "arabic" ? "arabic restaurant" : "halal restaurant")).trim() || "halal restaurant";
+    const query = String(req.query.query || (mode === "arabic" ? "arabic restaurant" : "halal restaurant")).trim();
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5, 1), 15);
-
-    if (!city) {
-      return res.status(400).json({ error: "يرجى تحديد اسم المدينة (city)." });
-    }
+    if (!city) return res.status(400).json({ error: "يرجى تحديد اسم المدينة (city)." });
 
     const cacheKey = `${city.toLowerCase()}__${mode || "default"}__${query.toLowerCase()}__${limit}`;
     const cached = halalCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < HALAL_CACHE_TTL_MS) {
-      return res.json({ ok: true, cached: true, source: cached.source || "cache", restaurants: cached.restaurants });
+      return res.json({ ok: true, cached: true, source: cached.source, restaurants: cached.restaurants });
+    }
+
+    // 1) Groq  2) Gemini  3) Foursquare
+    const aiRestaurants = await fetchHalalRestaurantsFromAI(city, limit, mode, query);
+    if (aiRestaurants?.length) {
+      halalCache.set(cacheKey, { ts: Date.now(), source: "groq_or_gemini", restaurants: aiRestaurants });
+      return res.json({ ok: true, cached: false, source: "groq_or_gemini", restaurants: aiRestaurants });
     }
 
     const fsqKey = process.env.FOURSQUARE_API_KEY;
-    let fsqErrorStatus = null;
+    if (!fsqKey) {
+      return res.status(503).json({ error: "لم تتوفر نتائج من Groq أو Gemini ومفتاح Foursquare غير مضبوط." });
+    }
 
-    if (fsqKey) {
-      try {
-        const url = new URL("https://places-api.foursquare.com/places/search");
-        url.searchParams.set("query", query);
-        url.searchParams.set("near", city);
-        url.searchParams.set("limit", String(limit));
-        url.searchParams.set("fields", "name,rating,categories,location,geocodes");
+    const url = new URL("https://places-api.foursquare.com/places/search");
+    url.searchParams.set("query", query);
+    url.searchParams.set("near", city);
+    url.searchParams.set("limit", String(limit));
+    url.searchParams.set("fields", "fsq_id,name,rating,categories,location,geocodes");
 
-        const authHeader = /^Bearer\s+/i.test(fsqKey.trim())
-          ? fsqKey.trim()
-          : `Bearer ${fsqKey.trim()}`;
-
-        const response = await fetch(url.toString(), {
-          headers: {
-            Authorization: authHeader,
-            "X-Places-Api-Version": "2025-06-17",
-            Accept: "application/json"
-          }
-        });
-
-        if (response.ok) {
-          const data = await response.json().catch(() => ({}));
-          const restaurants = (Array.isArray(data?.results) ? data.results : [])
-            .slice(0, limit)
-            .map((place, idx) => {
-              const name = String(place?.name || `مطعم حلال ${idx + 1}`).trim();
-              const loc = place?.location || {};
-              const address =
-                loc.formatted_address ||
-                [loc.address, loc.neighborhood, loc.locality || city].filter(Boolean).join("، ") ||
-                city;
-              const lat = place?.geocodes?.main?.latitude ?? place?.latitude;
-              const lng = place?.geocodes?.main?.longitude ?? place?.longitude;
-              const mapUrl =
-                typeof lat === "number" && typeof lng === "number"
-                  ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`
-                  : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${address}`)}`;
-
-              return {
-                name,
-                rating:
-                  typeof place?.rating === "number"
-                    ? `${(place.rating > 5 ? place.rating / 2 : place.rating).toFixed(1)} ★`
-                    : "4.6 ★",
-                cuisine:
-                  place?.categories?.[0]?.name ||
-                  loc.neighborhood ||
-                  loc.locality ||
-                  city,
-                address,
-                mapUrl
-              };
-            });
-
-          if (restaurants.length > 0) {
-            halalCache.set(cacheKey, { ts: Date.now(), source: "foursquare", restaurants });
-            return res.json({ ok: true, cached: false, source: "foursquare", restaurants });
-          }
-        } else {
-          fsqErrorStatus = response.status;
-          console.warn(`Foursquare returned ${response.status} for ${city}, switching to AI fallback...`);
-        }
-      } catch (fsqErr) {
-        console.warn("Foursquare request failed, switching to AI fallback:", fsqErr.message);
+    const response = await fetch(url.toString(), {
+      headers: {
+        Authorization: /^Bearer\s+/i.test(fsqKey.trim()) ? fsqKey.trim() : `Bearer ${fsqKey.trim()}`,
+        "X-Places-Api-Version": "2025-06-17",
+        Accept: "application/json"
       }
-    }
-
-    // Fallback تلقائي إلى Gemini / Groq عند تعذر Foursquare أو رجوع 429
-    const aiRestaurants = await fetchHalalRestaurantsFromAI(city, limit, mode, query);
-    if (aiRestaurants && aiRestaurants.length > 0) {
-      halalCache.set(cacheKey, { ts: Date.now(), source: "ai", restaurants: aiRestaurants });
-      return res.json({ ok: true, cached: false, source: "ai", restaurants: aiRestaurants });
-    }
-
-    return res.status(fsqErrorStatus || 503).json({
-      error: fsqErrorStatus
-        ? `Foursquare HTTP ${fsqErrorStatus} وتعذر التبديل إلى المزود الاحتياطي.`
-        : "تعذر جلب المطاعم الحلال حالياً."
     });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      console.warn(`Foursquare restaurants returned ${response.status}:`, data?.message || "");
+      return res.status(response.status).json({ error: `Foursquare HTTP ${response.status}` });
+    }
+
+    const restaurants = (Array.isArray(data?.results) ? data.results : []).slice(0, limit).map((place) => {
+      const loc = place.location || {};
+      const address = loc.formatted_address || [loc.address, loc.neighborhood, loc.locality || city].filter(Boolean).join("، ") || city;
+      const lat = place.geocodes?.main?.latitude;
+      const lng = place.geocodes?.main?.longitude;
+      return {
+        name: String(place.name || "").trim(),
+        rating: typeof place.rating === "number" ? `${(place.rating > 5 ? place.rating / 2 : place.rating).toFixed(1)} ★` : "غير متوفر",
+        cuisine: place.categories?.[0]?.name || loc.neighborhood || city,
+        address,
+        mapUrl: typeof lat === "number" && typeof lng === "number"
+          ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`
+          : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${place.name || ""} ${address}`)}`
+      };
+    }).filter((item) => item.name);
+
+    if (!restaurants.length) return res.status(404).json({ error: "لم يتم العثور على مطاعم من المزودات المتاحة." });
+    halalCache.set(cacheKey, { ts: Date.now(), source: "foursquare", restaurants });
+    return res.json({ ok: true, cached: false, source: "foursquare", restaurants });
   } catch (error) {
     console.error("Halal restaurants route error:", error);
     return res.status(500).json({ error: "حدث خطأ أثناء جلب المطاعم الحلال." });
@@ -362,107 +328,92 @@ const ACTIVITIES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 app.get("/api/activities", async (req, res) => {
   try {
     const city = String(req.query.city || "").trim();
-    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5, 1), 5);
-    if (!city) {
-      return res.status(400).json({ error: "يرجى تحديد اسم المدينة (city)." });
-    }
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5, 1), 12);
+    if (!city) return res.status(400).json({ error: "يرجى تحديد اسم المدينة (city)." });
 
     const cacheKey = `${city.toLowerCase()}__${limit}`;
     const cached = activitiesCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < ACTIVITIES_CACHE_TTL_MS) {
-      return res.json({ ok: true, cached: true, activities: cached.activities });
+      return res.json({ ok: true, cached: true, source: "foursquare", activities: cached.activities });
     }
 
-    const geminiKey = process.env.GEMINI_API_KEY;
-    const groqKey = process.env.GROQ_API_KEY;
+    const fsqKey = process.env.FOURSQUARE_API_KEY;
+    if (!fsqKey) return res.status(503).json({ error: "FOURSQUARE_API_KEY غير مضبوط في Railway." });
 
-    const prompt = `اقترح أبرز ${limit} فعاليات وأنشطة سياحية وترفيهية حقيقية في مدينة "${city}".
-شروط صارمة:
-1. ممنوع تماماً اقتراح أي مطاعم، مقاهي، كافيهات، أسواق طعام، أو تجارب تذوق.
-2. ركّز على: الجولات الترفيهية، الرحلات البحرية أو السفاري، المتاحف، العروض الحية، والأنشطة والمغامرات.
-أعد النتيجة بصيغة JSON فقط بدون أي شرح إضافي بالشكل التالي:
-{
-  "activities": [
-    { "name": "اسم الفعالية", "rating": "4.8 ★", "area": "المنطقة أو نوع النشاط", "desc": "وصف مختصر مفيد بالعربية" }
-  ]
-}`;
+    const auth = /^Bearer\s+/i.test(fsqKey.trim()) ? fsqKey.trim() : `Bearer ${fsqKey.trim()}`;
+    const searchTerms = [
+      "tourist attraction",
+      "museum",
+      "historic landmark",
+      "amusement park"
+    ];
+    const allPlaces = [];
+    const seen = new Set();
 
-    const geminiBody = {
-      contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
-    };
+    for (const term of searchTerms) {
+      if (allPlaces.length >= limit * 2) break;
+      const url = new URL("https://places-api.foursquare.com/places/search");
+      url.searchParams.set("query", term);
+      url.searchParams.set("near", city);
+      url.searchParams.set("limit", String(Math.min(limit, 10)));
+      url.searchParams.set("fields", "fsq_id,name,rating,categories,location,geocodes");
 
-    let rawText = "";
-    if (geminiKey) {
-      try {
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiKey)}`;
-        const gRes = await fetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(geminiBody)
-        });
-        const gData = await gRes.json().catch(() => ({}));
-        if (gRes.ok) {
-          rawText = gData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const response = await fetch(url.toString(), {
+        headers: {
+          Authorization: auth,
+          "X-Places-Api-Version": "2025-06-17",
+          Accept: "application/json"
         }
-      } catch (_) {}
-    }
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        console.warn(`Foursquare activities (${term}) returned ${response.status}:`, data?.message || "");
+        if (response.status === 401 || response.status === 403 || response.status === 429) break;
+        continue;
+      }
 
-    if (!rawText && groqKey) {
-      const groqRes = await callGroqFallback(geminiBody, groqKey);
-      if (groqRes.ok) {
-        rawText = groqRes.geminiFormatted?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      for (const place of Array.isArray(data?.results) ? data.results : []) {
+        const name = String(place?.name || "").trim();
+        const fsqId = String(place?.fsq_id || `${name}__${place?.location?.formatted_address || ""}`);
+        if (!name || seen.has(fsqId)) continue;
+
+        const categories = Array.isArray(place.categories) ? place.categories.map((c) => c?.name).filter(Boolean) : [];
+        const categoryText = categories.join("، ");
+        const reject = /restaurant|cafe|coffee|bar|food|مطعم|مقهى|كافيه|طعام|بار/i.test(`${name} ${categoryText}`);
+        if (reject) continue;
+
+        seen.add(fsqId);
+        const loc = place.location || {};
+        const area = loc.neighborhood || loc.locality || loc.formatted_address || city;
+        const lat = place.geocodes?.main?.latitude;
+        const lng = place.geocodes?.main?.longitude;
+        const mapUrl = typeof lat === "number" && typeof lng === "number"
+          ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`
+          : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${area} ${city}`)}`;
+
+        allPlaces.push({
+          name,
+          rating: typeof place.rating === "number"
+            ? `${(place.rating > 5 ? place.rating / 2 : place.rating).toFixed(1)} ★`
+            : "غير متوفر",
+          area,
+          desc: String(categoryText || "مكان سياحي أو ترفيهي").trim(),
+          mapUrl,
+          source: "foursquare"
+        });
       }
     }
 
-    const bannedWords = ["مطعم", "مقهى", "كافيه", "مأكولات", "طعام", "عشاء", "غداء", "restaurant", "cafe", "coffee", "halal", "dining"];
-    let activities = [];
-
-    if (rawText) {
-      try {
-        const cleaned = rawText.replace(/```json|```/gi, "").trim();
-        const parsed = JSON.parse(cleaned);
-        const list = Array.isArray(parsed?.activities) ? parsed.activities : [];
-        activities = list
-          .filter((item) => {
-            const text = `${item?.name || ""} ${item?.area || ""} ${item?.desc || ""}`.toLowerCase();
-            return !bannedWords.some((w) => text.includes(w));
-          })
-          .slice(0, limit)
-          .map((item, idx) => {
-            const name = String(item?.name || `فعالية سياحية ${idx + 1}`).trim();
-            const area = String(item?.area || city).trim();
-            const desc = String(item?.desc || `نشاط سياحي وترفيهي مميز في ${city}`).trim();
-            return {
-              name,
-              rating: String(item?.rating || "4.8 ★").trim(),
-              area,
-              desc,
-              mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${area} ${city}`)}`
-            };
-          });
-      } catch (_) {}
-    }
-
+    const activities = allPlaces.slice(0, limit);
     if (!activities.length) {
-      const defaults = [
-        { name: `رحلة بحرية أو قارب في ${city}`, rating: "4.8 ★", area: "الواجهة البحرية", desc: "جولة بحرية ممتعة لاستكشاف الساحل والمعالم القريبة." },
-        { name: `جولة في البلدة القديمة والأحياء التاريخية في ${city}`, rating: "4.8 ★", area: "وسط المدينة", desc: "استكشاف الطابع المعماري والثقافي للمدينة." },
-        { name: `زيارة أبرز المتاحف والمعارض في ${city}`, rating: "4.7 ★", area: "المراكز الثقافية", desc: "تجربة ثقافية وفنية غنية تناسب مختلف الأعمار." },
-        { name: `صعود أعلى نقطة إطلالة بانورامية في ${city}`, rating: "4.9 ★", area: "المرتفعات", desc: "مشاهدة بانورامية شاملة لمعالم المدينة." },
-        { name: `نزهة في الحدائق والمتنزهات المفتوحة في ${city}`, rating: "4.7 ★", area: "الحدائق العامة", desc: "مساحات خضراء وأنشطة خارجية مريحة." }
-      ];
-      activities = defaults.slice(0, limit).map((item) => ({
-        ...item,
-        mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${item.name} ${city}`)}`
-      }));
+      return res.status(404).json({ error: `لم يعثر Foursquare على أماكن سياحية أو فعاليات في ${city}.` });
     }
 
     activitiesCache.set(cacheKey, { ts: Date.now(), activities });
-    return res.json({ ok: true, cached: false, activities });
+    return res.json({ ok: true, cached: false, source: "foursquare", activities });
   } catch (error) {
-    console.error("Activities API error:", error);
-    return res.status(500).json({ error: "حدث خطأ أثناء جلب الفعاليات السياحية." });
+    console.error("Foursquare activities error:", error);
+    return res.status(500).json({ error: "حدث خطأ أثناء جلب الأماكن السياحية من Foursquare." });
   }
 });
 
