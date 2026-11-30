@@ -4,7 +4,6 @@
 const STORAGE_KEY = "ndl_bookings_v1";
 const DEST_CACHE_PREFIX = "ndl_dest_info_v1_";
 const GEMINI_MODEL = "gemini-2.5-flash";
-const ADMIN_CODE = "NADLAN0105"; // غيّر هذا الكود إلى كود الإدارة الخاص بك
 
 const AIRPORT_TO_CITY = {
   BUS: "باتومي",
@@ -74,6 +73,8 @@ let activeCustomerBooking = null;
 let extractTargetType = "flight";
 let aiChatHistory = [];
 let adminUnlocked = false;
+let currentAdminAccount = null;
+let adminUsersList = [];
 
 // =======================================================================
 // أدوات مساعدة عامة
@@ -259,19 +260,28 @@ async function loadBookings() {
 // =======================================================================
 // حماية قسم الإدارة بكود والتنقل بين قسم الزبون والإدارة
 // =======================================================================
+function syncAdminSessionBadge() {
+  const badge = document.getElementById("admin-active-user-badge");
+  if (!badge) return;
+  const label = currentAdminAccount?.displayName || currentAdminAccount?.username || "مدير النظام";
+  badge.textContent = `👤 المستخدم الحالي: ${label}`;
+}
+
 function openAdminCodeModal() {
   if (adminUnlocked) {
     switchPortal("admin");
     return;
   }
   const modal = document.getElementById("admin-code-modal");
-  const input = document.getElementById("admin-code-input");
+  const userInput = document.getElementById("admin-username-input");
+  const passInput = document.getElementById("admin-code-input");
   const errEl = document.getElementById("admin-code-error");
   if (errEl) errEl.classList.add("hidden");
-  if (input) {
-    input.value = "";
-    setTimeout(() => input.focus(), 50);
+  if (userInput) {
+    userInput.value = "";
+    setTimeout(() => userInput.focus(), 50);
   }
+  if (passInput) passInput.value = "";
   if (modal) {
     modal.classList.remove("hidden");
     modal.classList.add("flex");
@@ -286,19 +296,138 @@ function closeAdminCodeModal() {
   }
 }
 
-function submitAdminCode(event) {
+async function submitAdminCode(event) {
   event.preventDefault();
-  const input = document.getElementById("admin-code-input");
+  const userInput = document.getElementById("admin-username-input");
+  const passInput = document.getElementById("admin-code-input");
   const errEl = document.getElementById("admin-code-error");
-  const entered = (input?.value || "").trim();
+  const username = (userInput?.value || "").trim();
+  const password = passInput?.value || "";
 
-  if (entered === ADMIN_CODE) {
-    adminUnlocked = true;
-    closeAdminCodeModal();
-    switchPortal("admin");
-    showToast("تم فتح قسم الإدارة");
-  } else if (errEl) {
-    errEl.classList.remove("hidden");
+  if (!username || !password) {
+    if (errEl) {
+      errEl.textContent = "يرجى إدخال اسم المستخدم وكلمة المرور";
+      errEl.classList.remove("hidden");
+    }
+    return;
+  }
+
+  try {
+    const res = await apiRequest("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password })
+    });
+    if (res?.ok && res?.user) {
+      adminUnlocked = true;
+      currentAdminAccount = res.user;
+      if (errEl) errEl.classList.add("hidden");
+      closeAdminCodeModal();
+      syncAdminSessionBadge();
+      await fetchAdminUsers();
+      switchPortal("admin");
+      showToast(`أهلاً بك ${res.user.displayName || res.user.username}`);
+    } else if (errEl) {
+      errEl.textContent = res?.error || "اسم المستخدم أو كلمة المرور غير صحيحة";
+      errEl.classList.remove("hidden");
+    }
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message || "اسم المستخدم أو كلمة المرور غير صحيحة";
+      errEl.classList.remove("hidden");
+    }
+  }
+}
+
+async function fetchAdminUsers() {
+  try {
+    const res = await apiRequest("/api/users");
+    adminUsersList = Array.isArray(res?.users) ? res.users : [];
+  } catch (_) {
+    adminUsersList = [];
+  }
+  renderAdminUsersList();
+}
+
+function renderAdminUsersList() {
+  const listEl = document.getElementById("admin-users-list");
+  const countBadge = document.getElementById("admin-users-count-badge");
+  const pillCount = document.getElementById("admin-users-pill-count");
+
+  if (countBadge) {
+    countBadge.textContent = `${adminUsersList.length} ${adminUsersList.length === 1 ? "حساب" : "حسابات"}`;
+  }
+  if (pillCount) {
+    pillCount.textContent = String(adminUsersList.length);
+  }
+  if (!listEl) return;
+
+  if (!adminUsersList.length) {
+    listEl.innerHTML = `<div class="text-xs text-slate-400 text-center py-6 bg-slate-50 rounded-2xl border border-slate-200">لا توجد حسابات مضافة بعد</div>`;
+    return;
+  }
+
+  listEl.innerHTML = adminUsersList
+    .map((u) => {
+      const isSelf = currentAdminAccount && String(currentAdminAccount.username || "").toLowerCase() === String(u.username || "").toLowerCase();
+      return `
+        <div class="p-4 rounded-2xl border border-slate-200 bg-slate-50/80 flex items-center justify-between gap-3">
+          <div class="space-y-0.5">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-sm font-black text-slate-900">${escapeHtml(u.displayName || u.username)}</span>
+              <span class="px-2.5 py-0.5 rounded-full bg-brand-100 text-brand-800 text-[11px] font-black" dir="ltr">@${escapeHtml(u.username)}</span>
+              ${isSelf ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black">الحساب الحالي</span>` : ""}
+            </div>
+            <p class="text-[11px] text-slate-500 font-bold">الدور: ${escapeHtml(u.role || "مدير / موظف")} • كلمة المرور مخفية ومشفرة</p>
+          </div>
+          ${
+            !isSelf
+              ? `<button type="button" onclick="deleteAdminAccount('${escapeHtml(u.id)}')" class="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-extrabold cursor-pointer">حذف</button>`
+              : ""
+          }
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function createAdminAccount(event) {
+  event.preventDefault();
+  const displayName = document.getElementById("new-user-display-name")?.value.trim() || "";
+  const username = document.getElementById("new-user-username")?.value.trim() || "";
+  const password = document.getElementById("new-user-password")?.value || "";
+
+  if (!username || !password) {
+    showToast("يرجى إدخال اسم المستخدم وكلمة المرور");
+    return;
+  }
+
+  try {
+    await apiRequest("/api/users", {
+      method: "POST",
+      body: JSON.stringify({
+        displayName: displayName || username,
+        username,
+        password
+      })
+    });
+    document.getElementById("new-user-display-name").value = "";
+    document.getElementById("new-user-username").value = "";
+    document.getElementById("new-user-password").value = "";
+    await fetchAdminUsers();
+    showToast("تم إضافة الحساب الجديد بنجاح");
+  } catch (err) {
+    showToast(err.message || "تعذر إضافة الحساب");
+  }
+}
+
+async function deleteAdminAccount(userId) {
+  if (!userId) return;
+  try {
+    await apiRequest(`/api/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
+    await fetchAdminUsers();
+    showToast("تم حذف الحساب");
+  } catch (err) {
+    showToast(err.message || "تعذر حذف الحساب");
   }
 }
 
@@ -1160,6 +1289,8 @@ async function saveBooking() {
     pnr = generateNextNdlCode();
   }
 
+  const creatorLabel = currentAdminAccount?.displayName || currentAdminAccount?.username || "الإدارة";
+  const existingForCreator = editingId ? bookings.find((b) => b.id === editingId) : null;
   const bookingObj = {
     id: editingId || "b-" + Date.now(),
     pnr,
@@ -1168,6 +1299,8 @@ async function saveBooking() {
     destination: destination || "وجهة السفر",
     passengers,
     notes,
+    createdBy: existingForCreator?.createdBy || creatorLabel,
+    updatedBy: creatorLabel,
     stations: JSON.parse(JSON.stringify(currentStations))
   };
 
@@ -1464,6 +1597,7 @@ function renderBookingsList() {
                 <span class="px-2.5 py-0.5 rounded-full bg-brand-100 text-brand-800 text-xs font-black">${escapeHtml(b.pnr)}</span>
               </div>
               <p class="text-xs text-slate-600 mt-0.5">الوجهة: <strong class="text-slate-900">${escapeHtml(b.destination)}</strong> • المسافرون: <strong>${paxCount}</strong></p>
+              <p class="text-[11px] text-brand-900 font-extrabold mt-1">👤 أنشأ الحجز: <span class="px-2 py-0.5 rounded-lg bg-brand-50 border border-brand-200">${escapeHtml(b.createdBy || "الإدارة")}</span>${b.updatedBy && b.updatedBy !== b.createdBy ? ` • آخر تعديل: <strong>${escapeHtml(b.updatedBy)}</strong>` : ""}</p>
             </div>
           </div>
           ${notesHtml}
