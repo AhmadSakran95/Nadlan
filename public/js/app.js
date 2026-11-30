@@ -1116,6 +1116,19 @@ function triggerExtract(targetType) {
   }
 }
 
+window.addEventListener("DOMContentLoaded", () => {
+  const extractFileInput = document.getElementById("extract-file-input");
+  if (extractFileInput && !extractFileInput.dataset.ntBound) {
+    extractFileInput.dataset.ntBound = "1";
+    extractFileInput.addEventListener("change", async (event) => {
+      const pickedFile = event?.target?.files?.[0];
+      if (!pickedFile) return;
+      const chosenType = extractTargetType || pasteExtractTargetType || "flight";
+      await processExtractedFile(pickedFile, chosenType);
+    });
+  }
+});
+
 function fileToBase64Data(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
