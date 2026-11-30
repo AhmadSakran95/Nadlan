@@ -419,23 +419,31 @@ async function updateCurrentAdminAccount(event) {
 
   try {
     let updatedUser = null;
-    try {
-      const res = await apiRequest("/api/auth/profile", {
-        method: "PUT",
-        body: JSON.stringify(payload)
-      });
-      updatedUser = res?.user || null;
-      if (res?.token) adminAuthToken = res.token;
-    } catch (_) {
-      if (currentAdminAccount?.id) {
-        const res2 = await apiRequest(`/api/users/${encodeURIComponent(currentAdminAccount.id)}`, {
-          method: "PATCH",
+    let profileUpdated = false;
+    for (const url of [
+      "/api/auth/profile",
+      currentAdminAccount?.id ? `/api/auth/users/${encodeURIComponent(currentAdminAccount.id)}` : null,
+      currentAdminAccount?.id ? `/api/users/${encodeURIComponent(currentAdminAccount.id)}` : null
+    ].filter(Boolean)) {
+      try {
+        const method = url.endsWith("/profile") ? "PUT" : "PATCH";
+        const res = await apiRequest(url, {
+          method,
           body: JSON.stringify(payload)
         });
-        updatedUser = res2?.user || null;
-      } else {
-        throw new Error("تعذر تحديث بيانات الحساب الحالي");
+        updatedUser = res?.user || res?.data?.user || res?.data || null;
+        if (res?.token) adminAuthToken = res.token;
+        profileUpdated = true;
+        break;
+      } catch (e) {
+        const msg = String(e?.message || "");
+        if (!msg.includes("404")) {
+          throw e;
+        }
       }
+    }
+    if (!profileUpdated) {
+      throw new Error("تعذر تحديث بيانات الحساب الحالي (مسار التحديث غير متوفر في الخادم)");
     }
 
     currentAdminAccount = {
@@ -5365,6 +5373,22 @@ function ntEnsureAccountAndRoleManagementUI() {
       cancelBtn.textContent = "إلغاء التعديل";
       if (submitBtn) {
         submitBtn.insertAdjacentElement("afterend", cancelBtn);
+      }
+    }
+    if (!document.getElementById("admin-user-new-member-btn")) {
+      const newMemberBtn = document.createElement("button");
+      newMemberBtn.id = "admin-user-new-member-btn";
+      newMemberBtn.type = "button";
+      newMemberBtn.onclick = () => {
+        resetAdminUserForm();
+        document.getElementById("new-user-display-name")?.focus();
+        showToast("نموذج إضافة عضو جديد جاهز");
+      };
+      newMemberBtn.className = "px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold cursor-pointer";
+      newMemberBtn.textContent = "➕ عضو جديد";
+      const anchorAfter = document.getElementById("admin-user-cancel-edit-btn") || submitBtn;
+      if (anchorAfter) {
+        anchorAfter.insertAdjacentElement("afterend", newMemberBtn);
       }
     }
   }
