@@ -2,7 +2,7 @@
 // الثوابت وحالة التطبيق
 // =======================================================================
 const STORAGE_KEY = "ndl_bookings_v1";
-const DEST_CACHE_PREFIX = "ndl_dest_info_arabic_v2_";
+const DEST_CACHE_PREFIX = "ndl_dest_info_verified_v4_";
 const GEMINI_MODEL = "gemini-2.5-flash";
 
 const AIRPORT_TO_CITY = {
@@ -3429,45 +3429,163 @@ window.addEventListener("DOMContentLoaded", () => {
 });
 
 // =======================================================================
-// جلب المطاعم العربية أولاً، وعند انتهائها أو نقصها يتم جلب المطاعم الحلال (مع كاش 6 ساعات وزر Load More لـ 5 مطاعم إضافية)
+// جلب المطاعم العربية أولاً ثم الحلال مع استبعاد المغلقة نهائياً وتدقيق التصنيف ومنع الأسماء الوهمية
 // =======================================================================
 const HALAL_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const halalPlacesCache = new Map();
 const ntRestaurantViewState = new Map(); // cityKey -> { allItems, visibleCount, city }
 
-const NT_ARABIC_RESTAURANT_KEYWORDS = [
+const NT_ARABIC_CUISINE_KEYWORDS = [
   "arabic", "arab", "middle eastern", "lebanese", "syrian", "palestinian",
-  "jordanian", "egyptian", "yemeni", "moroccan", "iraqi", "shawarma",
-  "falafel", "kebab", "hummus", "mandi", "mashawi",
-  "عربي", "عربية", "شامي", "لبناني", "سوري", "فلسطيني", "مصري", "يمني",
-  "شاورما", "فلافل", "مشاوي", "مندي", "حمص", "كباب"
+  "jordanian", "egyptian", "yemeni", "moroccan", "iraqi", "tunisian", "libyan",
+  "levantine", "shawarma", "falafel", "kebab", "hummus", "mandi", "mashawi",
+  "عربي", "عربية", "شامي", "شامية", "لبناني", "لبنانية", "سوري", "سورية",
+  "فلسطيني", "فلسطينية", "مصري", "مصرية", "يمني", "يمنية", "مغربي", "عراقي",
+  "شاورما", "فلافل", "مشاوي", "مندي", "حمص", "كباب", "مناقيش", "كنافة"
 ];
 
-function ntIsStrictArabicRestaurant(item) {
-  const name = String(item?.name || "").toLowerCase();
+const NT_NON_ARABIC_CUISINE_KEYWORDS = [
+  "indian", "india", "tandoori", "biryani", "masala", "curry", "pakistani",
+  "thai", "thailand", "pad thai", "tom yum",
+  "chinese", "china", "dim sum", "noodle", "sushi", "japanese", "korean", "ramen",
+  "italian", "pizza", "pasta", "french", "mexican", "taco", "burrito", "burger",
+  "american", "steakhouse", "seafood", "greek", "persian", "iranian", "afghan",
+  "هندي", "هندية", "برياني", "تندوري", "تايلندي", "صيني", "ياباني", "كوري",
+  "إيطالي", "ايطالي", "بيتزا", "باستا", "فرنسي", "مكسيكي", "برجر", "إيراني", "ايراني", "أفغاني"
+];
+
+const NT_PERMANENTLY_CLOSED_PATTERNS = [
+  /permanently\s*closed/i,
+  /closed\s*permanently/i,
+  /out\s*of\s*business/i,
+  /no\s*longer\s*(open|operating|in\s*business)/i,
+  /defunct/i,
+  /ceased\s*operations/i,
+  /مغلق\s*(نهائياً|نهائيا|للأبد|للابد|بشكل\s*دائم)/i,
+  /مسكر\s*(نهائياً|نهائيا|للأبد|للابد|بشكل\s*دائم)/i,
+  /متوقف\s*(نهائياً|نهائيا|عن\s*العمل)/i,
+  /تم\s*(إغلاقه|اغلاقه|إغلاق\s*المطعم|اغلاق\s*المطعم)\s*(نهائياً|نهائيا)?/i,
+  /\(closed\)/i,
+  /\[closed\]/i
+];
+
+function ntIsRestaurantPermanentlyClosed(item) {
+  if (!item || typeof item !== "object") return true;
+
+  // فحوصات صريحة لحالة الإغلاق الدائم من المصادر المختلفة
+  if (item.closed === true || item.isClosed === true || item.permanentlyClosed === true || item.is_closed === true) {
+    return true;
+  }
+
+  const statusFields = [
+    item.status,
+    item.businessStatus,
+    item.business_status,
+    item.hours?.status,
+    item.openStatus,
+    item.open_status,
+    item.state,
+    item.availability
+  ];
+  for (const st of statusFields) {
+    const s = String(st || "").trim().toLowerCase();
+    if (!s) continue;
+    if (
+      s.includes("permanently_closed") ||
+      s.includes("permanently closed") ||
+      s.includes("closed_permanently") ||
+      s === "closed" ||
+      s.includes("out of business") ||
+      s.includes("defunct") ||
+      s.includes("مغلق نهائ") ||
+      s.includes("مسكر نهائ")
+    ) {
+      return true;
+    }
+  }
+
+  const textBlob = [
+    item.name,
+    item.title,
+    item.cuisine,
+    item.category,
+    item.description,
+    item.notes,
+    item.address,
+    item.location?.formatted_address,
+    Array.isArray(item.categories)
+      ? item.categories.map((c) => (typeof c === "string" ? c : c?.name || "")).join(" ")
+      : ""
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return NT_PERMANENTLY_CLOSED_PATTERNS.some((rx) => rx.test(textBlob));
+}
+
+function ntGetRestaurantCombinedText(item) {
+  const name = String(item?.name || item?.title || "").toLowerCase();
   const cats = Array.isArray(item?.categories)
     ? item.categories.map((c) => (typeof c === "string" ? c : c?.name || "")).join(" ").toLowerCase()
     : `${item?.cuisine || ""} ${item?.category || ""}`.toLowerCase();
   const address = String(item?.address || item?.location?.formatted_address || "").toLowerCase();
-  const fullText = `${name} ${cats} ${address}`;
+  return { name, cats, address, full: `${name} ${cats} ${address}` };
+}
 
-  return NT_ARABIC_RESTAURANT_KEYWORDS.some((kw) => fullText.includes(kw));
+function ntHasNonArabicCuisineConflict(item) {
+  const { name, cats } = ntGetRestaurantCombinedText(item);
+  // إذا كان الاسم أو التصنيف يوضح مطبخاً غير عربي صريح (مثل هندي/تايلندي/صيني/إيطالي) ولا يحمل هوية عربية صريحة
+  const hasExplicitArabicIdentity = NT_ARABIC_CUISINE_KEYWORDS.some((kw) => name.includes(kw) || cats.includes(kw));
+  const hasNonArabic = NT_NON_ARABIC_CUISINE_KEYWORDS.some((kw) => name.includes(kw) || cats.includes(kw));
+  return hasNonArabic && !hasExplicitArabicIdentity;
+}
+
+function ntIsStrictArabicRestaurant(item) {
+  if (ntHasNonArabicCuisineConflict(item)) return false;
+  const { name, cats, address } = ntGetRestaurantCombinedText(item);
+  return NT_ARABIC_CUISINE_KEYWORDS.some((kw) => name.includes(kw) || cats.includes(kw) || address.includes(kw));
 }
 
 function ntScoreArabicRestaurant(item) {
-  const name = String(item?.name || "").toLowerCase();
-  const cats = Array.isArray(item?.categories)
-    ? item.categories.map((c) => (typeof c === "string" ? c : c?.name || "")).join(" ").toLowerCase()
-    : `${item?.cuisine || ""} ${item?.category || ""}`.toLowerCase();
-  const address = String(item?.address || item?.location?.formatted_address || "").toLowerCase();
-
+  if (ntHasNonArabicCuisineConflict(item)) return -100;
+  const { name, cats, address } = ntGetRestaurantCombinedText(item);
   let score = 0;
-  for (const kw of NT_ARABIC_RESTAURANT_KEYWORDS) {
+  for (const kw of NT_ARABIC_CUISINE_KEYWORDS) {
     if (name.includes(kw)) score += 6;
     if (cats.includes(kw)) score += 4;
     if (address.includes(kw)) score += 1;
   }
   return score;
+}
+
+function ntIsGenericOrPlaceholderName(name, city = "") {
+  const clean = String(name || "").trim();
+  if (!clean) return true;
+  if (/^(مطعم\s+(الياسمين|البركة|السلام|الخير|الشرق|الواحة|الأناضول|الخليج)|بيت\s+(الشام|الأمانة)|مطبخ\s+(الواحة|الشرق|السلام)|سفرة\s+(العرب|الشرق|الخليج)|ركن\s+الضيافة|واحة\s+(الحلال|النكهات))(\s+(العربي|العربية|الحلال|للمأكولات العربية))?(\s*[—-]\s*.*)?$/i.test(clean)) {
+    return true;
+  }
+  const c = String(city || "").trim();
+  if (c && new RegExp(`^(مطعم|مطبخ|بيت|سفرة|ركن)\s+.*\s+[—-]\s*${c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i").test(clean)) {
+    return true;
+  }
+  return false;
+}
+
+function ntSanitizeCuisineLabel(rawCuisine, item, sourceType) {
+  const txt = String(rawCuisine || "").trim();
+  const lower = txt.toLowerCase();
+
+  // إذا كان المطعم في الحقيقة هندياً أو غير عربي، لا نلصق به "مطعم عربي" أبداً
+  if (sourceType === "arabic" && ntHasNonArabicCuisineConflict({ name: item?.name, cuisine: txt, categories: item?.categories })) {
+    if (lower.includes("indian") || lower.includes("هندي")) return "مأكولات هندية";
+    if (lower.includes("thai") || lower.includes("تايلندي")) return "مأكولات تايلندية";
+    if (lower.includes("chinese") || lower.includes("صيني")) return "مأكولات صينية";
+    if (lower.includes("italian") || lower.includes("إيطالي") || lower.includes("ايطالي")) return "مأكولات إيطالية";
+    return txt || "مطعم";
+  }
+
+  if (txt) return txt;
+  return sourceType === "arabic" ? "مأكولات عربية" : "مأكولات حلال";
 }
 
 function ntRestaurantDedupKey(item, fallbackCity = "") {
@@ -3484,133 +3602,51 @@ function normalizeFoursquareRating(rawRating) {
     const outOfFive = rawRating > 5 ? (rawRating / 2).toFixed(1) : rawRating.toFixed(1);
     return `${outOfFive} ★`;
   }
+  if (typeof rawRating === "string" && rawRating.trim()) {
+    return rawRating.trim().includes("★") ? rawRating.trim() : `${rawRating.trim()} ★`;
+  }
   return "4.7 ★";
 }
 
-function ntBuildFallbackArabicRestaurants(city) {
-  const c = String(city || "الوجهة").trim();
-  return [
-    {
-      name: `مطعم الياسمين العربي — ${c}`,
-      rating: "4.8 ★",
-      cuisine: "مأكولات عربية ومشاوي شامية",
-      address: c,
-      sourceType: "arabic",
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`arabic restaurant ${c}`)}`
-    },
-    {
-      name: `بيت الشام للمأكولات العربية — ${c}`,
-      rating: "4.7 ★",
-      cuisine: "مشاوي ومقبلات عربية",
-      address: c,
-      sourceType: "arabic",
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`lebanese syrian restaurant ${c}`)}`
-    },
-    {
-      name: `مطبخ الشرق العربي — ${c}`,
-      rating: "4.7 ★",
-      cuisine: "أطباق عربية شرقية ومندي",
-      address: c,
-      sourceType: "arabic",
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`middle eastern restaurant ${c}`)}`
-    },
-    {
-      name: `سفرة العرب — ${c}`,
-      rating: "4.6 ★",
-      cuisine: "شاورما وفلافل ومشاوي عربية",
-      address: c,
-      sourceType: "arabic",
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`shawarma arabic food ${c}`)}`
-    },
-    {
-      name: `ركن الضيافة العربية — ${c}`,
-      rating: "4.6 ★",
-      cuisine: "مأكولات عربية وعائلية",
-      address: c,
-      sourceType: "arabic",
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`arabic grill restaurant ${c}`)}`
-    }
-  ];
-}
+function ntFormatRestaurantItems(rawList, city, sourceType) {
+  const out = [];
+  for (const item of rawList || []) {
+    if (ntIsRestaurantPermanentlyClosed(item)) continue;
 
-function ntBuildFallbackHalalRestaurants(city) {
-  const c = String(city || "الوجهة").trim();
-  return [
-    {
-      name: `مطعم البركة الحلال — ${c}`,
-      rating: "4.7 ★",
-      cuisine: "مأكولات حلال ومشاوي",
-      address: c,
-      sourceType: "halal",
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`halal restaurant ${c}`)}`
-    },
-    {
-      name: `مطبخ السلام الحلال — ${c}`,
-      rating: "4.6 ★",
-      cuisine: "أطباق حلال متنوعة",
-      address: c,
-      sourceType: "halal",
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`halal food ${c}`)}`
-    },
-    {
-      name: `دار الخير الحلال — ${c}`,
-      rating: "4.6 ★",
-      cuisine: "مشاوي وأطباق حلال",
-      address: c,
-      sourceType: "halal",
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`halal grill ${c}`)}`
-    },
-    {
-      name: `واحة الحلال — ${c}`,
-      rating: "4.5 ★",
-      cuisine: "مأكولات عائلية حلال",
-      address: c,
-      sourceType: "halal",
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`halal dining ${c}`)}`
-    },
-    {
-      name: `بيت الأمانة الحلال — ${c}`,
-      rating: "4.5 ★",
-      cuisine: "أطباق حلال مختارة",
-      address: c,
-      sourceType: "halal",
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`halal kitchen ${c}`)}`
-    }
-  ];
-}
+    const rawName = String(item?.name || item?.title || "").trim();
+    if (!rawName || ntIsGenericOrPlaceholderName(rawName, city)) continue;
 
-function ntFormatRestaurantItems(rawList, city, sourceType, defaultCuisine) {
-  return (rawList || []).map((item, idx) => {
-    const catName =
+    // إذا كنا في مسار المطاعم العربية واستبعدنا تعارض مطبخ غير عربي، نتحقق بدقة
+    const isNonArabicConflict = ntHasNonArabicCuisineConflict(item);
+    if (sourceType === "arabic" && isNonArabicConflict) continue;
+
+    const rawCat =
       item.cuisine ||
       item.category ||
       (Array.isArray(item.categories) && item.categories[0]?.name) ||
       item.location?.neighborhood ||
       item.location?.locality ||
-      defaultCuisine;
+      "";
 
-    const ratingLabel =
-      typeof item.rating === "string" && item.rating.includes("★")
-        ? item.rating
-        : normalizeFoursquareRating(item.rating);
-
-    const fallbackPrefix = sourceType === "arabic" ? "مطعم عربي" : "مطعم حلال";
-    const cleanName = String(item.name || `${fallbackPrefix} ${idx + 1}`).trim();
-    const addressText = String(item.address || item.location?.formatted_address || catName || city).trim();
-    const fallbackMapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${cleanName} ${addressText} ${city}`)}`;
-    const mapUrl = typeof item.mapUrl === "string" && item.mapUrl.startsWith("http")
+    const cuisine = ntSanitizeCuisineLabel(rawCat, item, sourceType);
+    const rating = normalizeFoursquareRating(item.rating);
+    const address = String(item.address || item.location?.formatted_address || city || "").trim();
+    const fallbackMapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${rawName} ${address} ${city}`)}`;
+    const mapUrl = typeof item.mapUrl === "string" && /^https?:\/\//i.test(item.mapUrl)
       ? item.mapUrl
       : fallbackMapUrl;
 
-    return {
-      name: cleanName,
-      rating: ratingLabel,
-      cuisine: String(catName).trim(),
-      address: addressText,
-      sourceType,
+    const strictArabic = !isNonArabicConflict && (sourceType === "arabic" || ntIsStrictArabicRestaurant({ ...item, name: rawName, cuisine }));
+    out.push({
+      name: rawName,
+      rating,
+      cuisine,
+      address,
+      sourceType: strictArabic ? "arabic" : "halal",
       mapUrl
-    };
-  });
+    });
+  }
+  return out;
 }
 
 async function ntQueryRestaurantsEndpoint(city, queryText, limit = 15) {
@@ -3619,20 +3655,68 @@ async function ntQueryRestaurantsEndpoint(city, queryText, limit = 15) {
   );
   if (!res.ok) return [];
   const payload = await res.json().catch(() => null);
-  return Array.isArray(payload?.restaurants)
+  const rawArr = Array.isArray(payload?.restaurants)
     ? payload.restaurants
     : Array.isArray(payload?.results)
     ? payload.results
     : [];
+  return rawArr.filter((item) => !ntIsRestaurantPermanentlyClosed(item));
+}
+
+async function ntFetchVerifiedRestaurantsViaGeminiSearch(city, mode = "arabic") {
+  if (typeof callGeminiApi !== "function") return [];
+  const isArabicMode = mode === "arabic";
+  const prompt = isArabicMode
+    ? `ابحث بدقة عبر بحث Google عن مطاعم عربية حقيقية ومفتوحة حالياً (ليست مغلقة نهائياً ولا مطاعم هندية أو تايلندية أو صينية) في مدينة "${city}".
+أرجع JSON فقط بالشكل التالي:
+{
+  "restaurants": [
+    {
+      "name": "الاسم الحقيقي للمطعم العربي المفتوح في ${city}",
+      "rating": "4.7 ★",
+      "cuisine": "مأكولات عربية أو شامي أو مشاوي",
+      "address": "الحي أو الشارع داخل ${city}",
+      "status": "open"
+    }
+  ]
+}
+ممنوع إدراج أي مطعم مغلق نهائياً أو أي مطعم هندي/آسيوي/إيطالي تحت مسمى مطعم عربي.`
+    : `ابحث بدقة عبر بحث Google عن مطاعم حلال حقيقية ومفتوحة حالياً (ليست مغلقة نهائياً) في مدينة "${city}".
+أرجع JSON فقط بالشكل التالي:
+{
+  "restaurants": [
+    {
+      "name": "الاسم الحقيقي للمطعم الحلال المفتوح في ${city}",
+      "rating": "4.6 ★",
+      "cuisine": "نوع المطبخ الفعلي مثل مشاوي أو مأكولات حلال",
+      "address": "الحي أو الشارع داخل ${city}",
+      "status": "open"
+    }
+  ]
+}
+ممنوع إدراج أي مطعم مغلق نهائياً.`;
+
+  try {
+    const result = await callGeminiApi({
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      tools: [{ google_search: {} }],
+      generationConfig: { responseMimeType: "application/json" }
+    });
+    const parsed = parseJsonLoose(extractGeminiText(result));
+    const list = Array.isArray(parsed?.restaurants) ? parsed.restaurants : [];
+    return ntFormatRestaurantItems(list, city, isArabicMode ? "arabic" : "halal");
+  } catch (_) {
+    return [];
+  }
 }
 
 async function fetchHalalRestaurantsFromFoursquare(city) {
   const cleanCity = String(city || "").trim();
-  if (!cleanCity) return ntBuildFallbackArabicRestaurants(cleanCity);
+  if (!cleanCity) return [];
 
-  const cacheKey = `arabic_then_halal_v3_${cleanCity.toLowerCase()}`;
+  const cacheKey = `nt_verified_restaurants_v4_${cleanCity.toLowerCase()}`;
   const cached = halalPlacesCache.get(cacheKey);
-  if (cached && Date.now() - cached.ts < HALAL_CACHE_TTL_MS && Array.isArray(cached.items) && cached.items.length) {
+  if (cached && Date.now() - cached.ts < HALAL_CACHE_TTL_MS && Array.isArray(cached.items)) {
     return cached.items;
   }
 
@@ -3640,7 +3724,10 @@ async function fetchHalalRestaurantsFromFoursquare(city) {
   const mergedOrdered = [];
 
   const pushUnique = (list) => {
-    for (const r of list) {
+    for (const r of list || []) {
+      if (!r || !r.name || ntIsGenericOrPlaceholderName(r.name, cleanCity) || ntIsRestaurantPermanentlyClosed(r)) {
+        continue;
+      }
       const key = ntRestaurantDedupKey(r, cleanCity);
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
@@ -3650,9 +3737,10 @@ async function fetchHalalRestaurantsFromFoursquare(city) {
   };
 
   try {
-    // 1) البحث عن المطاعم العربية أولاً وترتيبها حسب مطابقتها للطابع العربي
+    // 1) جلب المطاعم العربية أولاً وتدقيقها لاستبعاد غير العربي والمغلق نهائياً
     const arabicRaw = await ntQueryRestaurantsEndpoint(cleanCity, "arabic restaurant", 15);
     const rankedArabicRaw = [...arabicRaw]
+      .filter((item) => !ntIsRestaurantPermanentlyClosed(item) && !ntHasNonArabicCuisineConflict(item))
       .map((item, idx) => ({ item, idx, score: ntScoreArabicRestaurant(item), isArabic: ntIsStrictArabicRestaurant(item) }))
       .sort((a, b) => {
         if (a.isArabic !== b.isArabic) return a.isArabic ? -1 : 1;
@@ -3661,43 +3749,39 @@ async function fetchHalalRestaurantsFromFoursquare(city) {
       })
       .map((entry) => entry.item);
 
-    const formattedArabic = ntFormatRestaurantItems(rankedArabicRaw, cleanCity, "arabic", "مأكولات عربية");
-    pushUnique(formattedArabic);
+    pushUnique(ntFormatRestaurantItems(rankedArabicRaw, cleanCity, "arabic"));
 
-    // 2) عند انتهاء المطاعم العربية (أو إذا كانت أقل من 15 مطعماً)، نجلب المطاعم الحلال لإكمال القائمة
+    if (mergedOrdered.filter((x) => x.sourceType === "arabic").length < 5) {
+      const geminiArabic = await ntFetchVerifiedRestaurantsViaGeminiSearch(cleanCity, "arabic");
+      pushUnique(geminiArabic);
+    }
+
+    // 2) عند انتهاء المطاعم العربية أو نقصها، نكمل بالمطاعم الحلال المفتوحة فقط
     if (mergedOrdered.length < 15) {
       const halalRaw = await ntQueryRestaurantsEndpoint(cleanCity, "halal restaurant", 15);
-      const formattedHalal = ntFormatRestaurantItems(halalRaw, cleanCity, "halal", "مأكولات حلال");
-      pushUnique(formattedHalal);
+      pushUnique(ntFormatRestaurantItems(halalRaw, cleanCity, "halal"));
+
+      if (mergedOrdered.length < 5) {
+        const geminiHalal = await ntFetchVerifiedRestaurantsViaGeminiSearch(cleanCity, "halal");
+        pushUnique(geminiHalal);
+      }
     }
 
     if (mergedOrdered.length > 0) {
-      // إذا كانت المطاعم العربية أقل من 5، نكمل بباقي احتياط العرب ثم احتياط الحلال لكي تتوفر خيارات كافية لزر Load More
-      if (mergedOrdered.filter((x) => x.sourceType === "arabic").length < 5) {
-        pushUnique(ntBuildFallbackArabicRestaurants(cleanCity));
-      }
-      if (mergedOrdered.length < 10) {
-        pushUnique(ntBuildFallbackHalalRestaurants(cleanCity));
-      }
       halalPlacesCache.set(cacheKey, { items: mergedOrdered, ts: Date.now() });
-      return mergedOrdered;
     }
+    return mergedOrdered;
   } catch (err) {
-    console.warn("Arabic then halal restaurants fetch fallback:", err);
+    console.warn("Restaurants fetch error:", err);
+    return [];
   }
-
-  const fallbackAll = [
-    ...ntBuildFallbackArabicRestaurants(cleanCity),
-    ...ntBuildFallbackHalalRestaurants(cleanCity)
-  ];
-  return fallbackAll;
 }
 
 function ntRenderRestaurantCardHtml(r, idx) {
   const safeName = escapeHtml(r.name || "");
   const safeCuisine = escapeHtml(r.cuisine || "");
   const safeAddress = escapeHtml(r.address || "");
-  const isArabic = r.sourceType === "arabic" || ntIsStrictArabicRestaurant(r);
+  const isArabic = r.sourceType === "arabic" && !ntHasNonArabicCuisineConflict(r);
   const tagBadge = isArabic
     ? `<span class="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-900 text-[10px] font-black">🇸🇦 مطعم عربي</span>`
     : `<span class="px-2 py-0.5 rounded-lg bg-teal-100 text-teal-900 text-[10px] font-black">✅ مطعم حلال</span>`;
@@ -3763,12 +3847,27 @@ function ntRenderRestaurantsWithPagination(city, fullList, resetCount = false) {
 
   const cityKey = String(city || "default").trim().toLowerCase();
   const prevState = ntRestaurantViewState.get(cityKey);
-  const allItems = Array.isArray(fullList) && fullList.length
-    ? fullList
-    : (prevState?.allItems?.length ? prevState.allItems : [
-        ...ntBuildFallbackArabicRestaurants(city),
-        ...ntBuildFallbackHalalRestaurants(city)
-      ]);
+
+  const sanitizedIncoming = Array.isArray(fullList)
+    ? fullList.filter((r) => !ntIsRestaurantPermanentlyClosed(r) && !ntIsGenericOrPlaceholderName(r?.name, city))
+    : [];
+
+  const allItems = sanitizedIncoming.length
+    ? sanitizedIncoming
+    : (prevState?.allItems?.length ? prevState.allItems : []);
+
+  if (!allItems.length) {
+    ntRestaurantViewState.set(cityKey, { allItems: [], visibleCount: 0, city });
+    window._ntCurrentRestaurantsCityKey = cityKey;
+    halalGrid.innerHTML = `
+      <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs font-bold text-slate-600">
+        لم يتم العثور على مطاعم مفتوحة موثقة حالياً في ${escapeHtml(city || "هذه الوجهة")}.
+      </div>
+    `;
+    const wrap = ntEnsureLoadMoreRestaurantsButton(halalGrid);
+    if (wrap) wrap.classList.add("hidden");
+    return;
+  }
 
   const visibleCount = resetCount
     ? Math.min(5, allItems.length)
@@ -3784,20 +3883,20 @@ function ntRenderRestaurantsWithPagination(city, fullList, resetCount = false) {
   const btn = document.getElementById("nt-load-more-restaurants-btn");
   const note = document.getElementById("nt-restaurants-status-note");
 
-  const arabicCount = allItems.filter((x) => x.sourceType === "arabic" || ntIsStrictArabicRestaurant(x)).length;
-  const shownHasHalal = shownItems.some((x) => x.sourceType === "halal" && !ntIsStrictArabicRestaurant(x));
+  const arabicCount = allItems.filter((x) => x.sourceType === "arabic" && !ntHasNonArabicCuisineConflict(x)).length;
+  const shownHasHalal = shownItems.some((x) => x.sourceType !== "arabic" || ntHasNonArabicCuisineConflict(x));
 
   if (note) {
     note.textContent = shownHasHalal
-      ? `يعرض ${shownItems.length} من ${allItems.length} (شملت المطاعم العربية أولاً ثم المطاعم الحلال)`
-      : `يعرض ${shownItems.length} من ${allItems.length} (المطاعم العربية المتوفرة: ${arabicCount})`;
+      ? `يعرض ${shownItems.length} من ${allItems.length} (شملت المطاعم العربية أولاً ثم المطاعم الحلال المفتوحة)`
+      : `يعرض ${shownItems.length} من ${allItems.length} (المطاعم العربية المفتوحة: ${arabicCount})`;
   }
 
   if (btn && wrap) {
+    wrap.classList.remove("hidden");
     if (visibleCount < allItems.length) {
       const remaining = allItems.length - visibleCount;
       const nextBatch = Math.min(5, remaining);
-      wrap.classList.remove("hidden");
       btn.disabled = false;
       btn.textContent = `➕ عرض ${nextBatch} مطاعم إضافية`;
     } else {
@@ -3806,7 +3905,6 @@ function ntRenderRestaurantsWithPagination(city, fullList, resetCount = false) {
     }
   }
 }
-
 function ntLoadMoreRestaurants() {
   const cityKey = window._ntCurrentRestaurantsCityKey;
   if (!cityKey) return;
@@ -3873,7 +3971,7 @@ async function fetchDestinationIntelligence(city) {
     { "name": "اسم المنطقة السياحية", "desc": "وصف مختصر مفيد بالعربية" }
   ],
   "halalRestaurants5": [
-    { "name": "اسم المطعم العربي", "rating": "التقييم مثل 4.7 ★", "cuisine": "نوع الأكل العربي أو المنطقة" }
+    { "name": "اسم المطعم المفتوح فعلياً", "rating": "التقييم مثل 4.7 ★", "cuisine": "نوع المطبخ الحقيقي دون خلط مطبخ هندي/آسيوي بمطعم عربي", "status": "open" }
   ],
   "power": {
     "voltage": "الجهد والتردد مثل 230V / 50Hz",
@@ -3935,13 +4033,7 @@ function renderFallbackDestinationSections(city) {
       { name: `المرتفعات والإطلالات البانورامية`, desc: "أفضل نقطة لمشاهدة المدينة من الأعلى." },
       { name: `الحدائق والمتنزهات العامة`, desc: "مكان مثالي للعائلات والاسترخاء." }
     ],
-    halalRestaurants5: [
-      { name: "مطعم الياسمين العربي", rating: "4.8 ★", cuisine: "مأكولات عربية ومشاوي شامية" },
-      { name: "بيت الشام للمأكولات العربية", rating: "4.7 ★", cuisine: "مشاوي ومقبلات عربية" },
-      { name: "مطبخ الشرق العربي", rating: "4.7 ★", cuisine: "أطباق عربية شرقية ومندي" },
-      { name: "سفرة العرب", rating: "4.6 ★", cuisine: "شاورما وفلافل ومشاوي عربية" },
-      { name: "ركن الضيافة العربية", rating: "4.6 ★", cuisine: "مأكولات عربية وعائلية" }
-    ],
+    halalRestaurants5: [],
     power: {
       voltage: "230V / 50Hz",
       plugType: "Type C / F",
