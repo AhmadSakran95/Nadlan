@@ -456,24 +456,53 @@ async function updateCurrentAdminAccount(event) {
   }
 }
 
+function extractUsersArrayFromResponse(res) {
+  if (!res) return [];
+  if (Array.isArray(res)) return res;
+  if (Array.isArray(res.users)) return res.users;
+  if (Array.isArray(res.data)) return res.data;
+  if (Array.isArray(res.data?.users)) return res.data.users;
+  return [];
+}
+
 async function fetchAdminUsers() {
-  try {
-    let res;
+  const endpoints = ["/api/auth/users", "/api/users"];
+  let foundList = null;
+
+  for (const ep of endpoints) {
     try {
-      res = await apiRequest("/api/auth/users");
-    } catch (_) {
-      res = await apiRequest("/api/users");
+      const res = await apiRequest(ep);
+      const list = extractUsersArrayFromResponse(res);
+      if (Array.isArray(list)) {
+        foundList = list;
+        if (list.length > 0) break;
+      }
+    } catch (err) {
+      console.warn("Users fetch failed for", ep, err?.message || err);
     }
-    const rawList = Array.isArray(res?.users) ? res.users : [];
-    adminUsersList = rawList.map((u) => ({
-      ...u,
-      displayName: u.displayName || u.fullName || u.username,
-      role: normalizeAdminRole(u.role),
-      isActive: u.isActive !== false && u.is_active !== false
-    }));
-  } catch (_) {
-    adminUsersList = [];
   }
+
+  const rawList = Array.isArray(foundList) ? foundList : [];
+  adminUsersList = rawList.map((u) => ({
+    ...u,
+    id: u.id ?? u._id ?? u.userId ?? u.username,
+    displayName: u.displayName || u.fullName || u.name || u.username,
+    role: normalizeAdminRole(u.role),
+    isActive: u.isActive !== false && u.is_active !== false
+  }));
+
+  if (adminUsersList.length === 0 && currentAdminAccount?.username) {
+    adminUsersList = [
+      {
+        ...currentAdminAccount,
+        id: currentAdminAccount.id ?? currentAdminAccount.username,
+        displayName: currentAdminAccount.displayName || currentAdminAccount.fullName || currentAdminAccount.username,
+        role: normalizeAdminRole(currentAdminAccount.role || "admin"),
+        isActive: currentAdminAccount.isActive !== false && currentAdminAccount.is_active !== false
+      }
+    ];
+  }
+
   renderAdminUsersList();
 }
 
@@ -646,14 +675,15 @@ async function createAdminAccount(event) {
   };
 
   try {
+    let savedResp = null;
     if (editingAdminUserId) {
       try {
-        await apiRequest(`/api/auth/users/${encodeURIComponent(editingAdminUserId)}`, {
+        savedResp = await apiRequest(`/api/auth/users/${encodeURIComponent(editingAdminUserId)}`, {
           method: "PATCH",
           body: JSON.stringify(bodyPayload)
         });
       } catch (_) {
-        await apiRequest(`/api/users/${encodeURIComponent(editingAdminUserId)}`, {
+        savedResp = await apiRequest(`/api/users/${encodeURIComponent(editingAdminUserId)}`, {
           method: "PATCH",
           body: JSON.stringify(bodyPayload)
         });
@@ -663,18 +693,32 @@ async function createAdminAccount(event) {
       showToast("تم تعديل حساب الموظف وصلاحياته بنجاح");
     } else {
       try {
-        await apiRequest("/api/auth/users", {
+        savedResp = await apiRequest("/api/auth/users", {
           method: "POST",
           body: JSON.stringify(bodyPayload)
         });
       } catch (_) {
-        await apiRequest("/api/users", {
+        savedResp = await apiRequest("/api/users", {
           method: "POST",
           body: JSON.stringify(bodyPayload)
         });
       }
+      const createdObj = savedResp?.user || savedResp?.data?.user || savedResp?.data || null;
       resetAdminUserForm();
       await fetchAdminUsers();
+      const existsAfterFetch = adminUsersList.some(
+        (u) => String(u.username || "").toLowerCase() === username.toLowerCase()
+      );
+      if (!existsAfterFetch) {
+        adminUsersList.push({
+          id: createdObj?.id || createdObj?._id || `usr-${Date.now()}`,
+          username: createdObj?.username || username,
+          displayName: createdObj?.displayName || createdObj?.fullName || (displayName || username),
+          role: normalizeAdminRole(createdObj?.role || role),
+          isActive: isActive
+        });
+        renderAdminUsersList();
+      }
       showToast("تم إضافة الحساب الجديد بنجاح");
     }
   } catch (err) {
