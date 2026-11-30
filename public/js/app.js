@@ -4644,8 +4644,9 @@ function ntRenderFourAiAttractionsGrid(attractions4) {
             </div>
           </div>
           <div class="flex flex-col items-end gap-1.5 shrink-0">
-            <span class="px-2.5 py-0.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-black">${escapeHtml(a.rating || "4.8 ★")}</span>
+            <span class="px-2.5 py-0.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-black">${escapeHtml(a.rating || "بدون تقييم")}</span>
             <a href="${escapeHtml(mapHref)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-[11px] font-black transition">🗺️ الموقع</a>
+            ${eventHref ? `<a href="${escapeHtml(eventHref)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-xl bg-amber-500 text-slate-950 text-[11px] font-black">🎟️ التذاكر</a>` : ""}
           </div>
         </div>
       `;
@@ -5433,7 +5434,7 @@ function ntNormalizeFourLandmarks(city, list) {
         name,
         area,
         rating: String(raw.rating || "غير متوفر"),
-        desc: String(raw.desc || raw.description || "مكان سياحي من بيانات Foursquare"),
+        desc: String(raw.desc || raw.description || "مكان سياحي من OpenStreetMap"),
         mapUrl: typeof raw.mapUrl === "string" && /^https?:\/\//i.test(raw.mapUrl)
           ? raw.mapUrl
           : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${area} ${c}`)}`
@@ -5442,38 +5443,38 @@ function ntNormalizeFourLandmarks(city, list) {
 }
 
 function ntBuildFallbackAttractions5(_city) {
-  // لا نعرض أسماء سياحية افتراضية؛ الأماكن والفعاليات يجب أن تأتي من Foursquare فقط.
+  // لا نعرض أسماء سياحية افتراضية؛ المعالم من OpenStreetMap والفعاليات من Ticketmaster عند توفر مفتاحه.
   return [];
 }
 
-async function ntFetchFoursquareActivities(city, limit = 9) {
+async function ntFetchDestinationPlaces(city, limit = 9) {
   const cleanCity = String(city || "").trim();
-  if (!cleanCity) return [];
+  if (!cleanCity) return { attractions: [], activities: [], events: [] };
 
   const cacheKey = `${cleanCity.toLowerCase()}__${limit}`;
   const cached = ntAttractionsCache.get(cacheKey);
-  if (cached && Date.now() - cached.ts < NT_ATTRACTIONS_CACHE_TTL_MS && Array.isArray(cached.items)) {
+  if (cached && Date.now() - cached.ts < NT_ATTRACTIONS_CACHE_TTL_MS && cached.items && !Array.isArray(cached.items)) {
     return cached.items;
   }
 
   try {
     const res = await fetch(`/api/activities?city=${encodeURIComponent(cleanCity)}&limit=${limit}`);
-    if (!res.ok) return [];
     const payload = await res.json().catch(() => null);
-    const list = Array.isArray(payload?.activities) ? payload.activities : [];
-    const cleanList = list.filter((item) => item && item.name && !ntIsRestaurantPlace(item));
-    if (cleanList.length) {
-      ntAttractionsCache.set(cacheKey, { items: cleanList, ts: Date.now() });
-    }
-    return cleanList;
+    if (!res.ok) { console.warn("Destination places API:", payload?.error || res.status); return { attractions: [], activities: [], events: [] }; }
+    const attractions = (Array.isArray(payload?.attractions) ? payload.attractions : []).filter((item) => item && item.name && !ntIsRestaurantPlace(item));
+    const activities = (Array.isArray(payload?.activities) ? payload.activities : []).filter((item) => item && item.name && !ntIsRestaurantPlace(item));
+    const result = { attractions, activities, events: Array.isArray(payload?.events) ? payload.events : [], sources: payload?.sources || {} };
+    ntAttractionsCache.set(cacheKey, { items: result, ts: Date.now() });
+    return result;
   } catch (error) {
-    console.warn("Foursquare attractions fetch failed:", error);
-    return [];
+    console.warn("OpenStreetMap/Ticketmaster places fetch failed:", error);
+    return { attractions: [], activities: [], events: [] };
   }
 }
 
 async function ntFetchFiveFoursquareAttractions(city) {
-  return (await ntFetchFoursquareActivities(city, 9)).slice(4, 9);
+  const result = await ntFetchDestinationPlaces(city, 9);
+  return result.attractions.slice(0, 4);
 }
 
 function ntEnsureFiveActivitiesSectionBelowFourLandmarks() {
@@ -5493,8 +5494,8 @@ function ntEnsureFiveActivitiesSectionBelowFourLandmarks() {
         <div class="flex items-center gap-2">
           <span class="w-8 h-8 rounded-2xl bg-amber-400 text-slate-950 text-sm font-black flex items-center justify-center">🎯</span>
           <div>
-            <h3 class="text-sm sm:text-base font-black text-slate-900">أبرز 5 فعاليات سياحية</h3>
-            <p class="text-[11px] font-bold text-slate-500">أنشطة وتجارب مقترحة في الوجهة مع روابط الموقع المباشرة</p>
+            <h3 class="text-sm sm:text-base font-black text-slate-900">فعاليات وأنشطة سياحية</h3>
+            <p class="text-[11px] font-bold text-slate-500">فعاليات معلنة وتجارب سياحية مسجلة مع روابط مباشرة</p>
           </div>
         </div>
         <span class="px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-black">5 فعاليات</span>
@@ -5533,7 +5534,7 @@ function ntRenderFourLandmarksGrid(city, attractions4) {
             </div>
           </div>
           <div class="flex flex-col items-end gap-1.5 shrink-0">
-            <span class="px-2.5 py-0.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-black">${escapeHtml(a.rating || "4.8 ★")}</span>
+            <span class="px-2.5 py-0.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-black">${escapeHtml(a.rating || "بدون تقييم")}</span>
             <a href="${escapeHtml(mapHref)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-[11px] font-black transition">🗺️ الموقع</a>
           </div>
         </div>
@@ -5549,7 +5550,7 @@ function ntRenderFiveActivitiesGrid(city, attractions5) {
   const list5 = Array.isArray(attractions5) ? attractions5.slice(0, 5) : [];
 
   if (!list5.length) {
-    targetGrid.innerHTML = `<p class="text-xs text-slate-500 text-center py-4">لا توجد نتائج سياحية متاحة من Foursquare حالياً.</p>`;
+    targetGrid.innerHTML = `<p class="text-xs text-slate-500 text-center py-4">لا توجد أماكن أو فعاليات متاحة حالياً لهذه المدينة.</p>`;
     return;
   }
 
@@ -5561,6 +5562,7 @@ function ntRenderFiveActivitiesGrid(city, attractions5) {
       const mapHref = a.mapUrl && /^https?:\/\//i.test(a.mapUrl)
         ? a.mapUrl
         : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${a.name || ""} ${city || ""}`)}`;
+      const eventHref = a.eventUrl && /^https?:\/\//i.test(a.eventUrl) ? a.eventUrl : "";
       return `
         <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-start justify-between gap-3">
           <div class="flex items-start gap-3">
@@ -5572,8 +5574,9 @@ function ntRenderFiveActivitiesGrid(city, attractions5) {
             </div>
           </div>
           <div class="flex flex-col items-end gap-1.5 shrink-0">
-            <span class="px-2.5 py-0.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-black">${escapeHtml(a.rating || "4.8 ★")}</span>
+            <span class="px-2.5 py-0.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-black">${escapeHtml(a.rating || "بدون تقييم")}</span>
             <a href="${escapeHtml(mapHref)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-[11px] font-black transition">🗺️ الموقع</a>
+            ${eventHref ? `<a href="${escapeHtml(eventHref)}" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-xl bg-amber-500 text-slate-950 text-[11px] font-black">🎟️ التذاكر</a>` : ""}
           </div>
         </div>
       `;
@@ -5595,14 +5598,14 @@ if (_origFetchDestIntel5Attr) {
 
     const power = ntGetPowerSpecByCity(cleanCity);
     const liveWeather = typeof fetchWeatherFromApi === "function" ? await fetchWeatherFromApi(cleanCity) : null;
-    const [fsqHalal, fsqPlaces] = await Promise.all([
+    const [fsqHalal, destinationPlaces] = await Promise.all([
       typeof fetchHalalRestaurantsFromFoursquare === "function" ? fetchHalalRestaurantsFromFoursquare(cleanCity) : Promise.resolve([]),
-      ntFetchFoursquareActivities(cleanCity, 9)
+      ntFetchDestinationPlaces(cleanCity, 12)
     ]);
 
     const finalHalalList = Array.isArray(fsqHalal) ? fsqHalal : [];
-    const finalAttr4 = ntNormalizeFourLandmarks(cleanCity, fsqPlaces.slice(0, 4));
-    const finalAttr5 = fsqPlaces.slice(4, 9);
+    const finalAttr4 = ntNormalizeFourLandmarks(cleanCity, destinationPlaces.attractions.slice(0, 4));
+    const finalAttr5 = destinationPlaces.activities.slice(0, 5);
 
     renderDestinationSections(cleanCity, {
       ...(liveWeather ? { weather5Days: liveWeather } : {}),
