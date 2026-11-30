@@ -323,7 +323,136 @@ app.get("/api/halal-restaurants", async (req, res) => {
 });
 
 const activitiesCache = new Map();
-const ACTIVITIES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const ACTIVITIES_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+
+// Geocode city names with Open-Meteo (free, no API key), then query OpenStreetMap.
+async function geocodeActivityCity(city) {
+  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=5&language=en&format=json`;
+  const response = await fetch(url, { headers: { Accept: "application/json" } });
+  if (!response.ok) throw new Error(`Open-Meteo geocoding HTTP ${response.status}`);
+  const data = await response.json().catch(() => ({}));
+  const results = Array.isArray(data.results) ? data.results : [];
+  if (!results.length) return null;
+  const normalizedCity = city.toLowerCase();
+  return results.find((place) => String(place.name || "").toLowerCase() === normalizedCity) || results[0];
+}
+
+function osmElementToActivity(element, city) {
+  const tags = element.tags || {};
+  const name = String(tags.name || tags["name:en"] || tags["name:ar"] || "").trim();
+  if (!name) return null;
+  const lat = element.lat ?? element.center?.lat;
+  const lon = element.lon ?? element.center?.lon;
+  if (typeof lat !== "number" || typeof lon !== "number") return null;
+  const type = tags.tourism || tags.historic || tags.leisure || tags.amenity || "attraction";
+  const typeLabels = {
+    attraction: "معلم سياحي", museum: "متحف", gallery: "معرض فني", viewpoint: "إطلالة", zoo: "حديقة حيوانات",
+    aquarium: "حوض أحياء مائية", theme_park: "مدينة ألعاب", water_park: "مدينة ألعاب مائية", artwork: "عمل فني",
+    monument: "نصب تذكاري", memorial: "موقع تذكاري", castle: "قلعة", ruins: "آثار", archaeological_site: "موقع أثري",
+    park: "حديقة", nature_reserve: "محمية طبيعية", amusement_arcade: "مركز ألعاب", sports_centre: "مركز رياضي"
+  };
+  const label = typeLabels[type] || "مكان للزيارة";
+  const area = String(tags["addr:suburb"] || tags["addr:city"] || tags["addr:district"] || city).trim();
+  const mapUrl = `https://www.google.com/maps/search/?api=1&query=${lat},${lon}`;
+  const description = String(tags.description || tags["description:en"] || tags.wikipedia || label).trim();
+  return {
+    id: `osm-${element.type}-${element.id}`,
+    name,
+    area,
+    rating: "التقييم غير متوفر",
+    desc: description.length > 180 ? `${description.slice(0, 177)}...` : description,
+    category: label,
+    mapUrl,
+    latitude: lat,
+    longitude: lon,
+    source: "openstreetmap"
+  };
+}
+
+async function fetchOpenStreetMapActivities(city, limit) {
+  const place = await geocodeActivityCity(city);
+  if (!place) return { activities: [], error: "لم يتم العثور على المدينة في خدمة تحديد المواقع." };
+  const lat = Number(place.latitude);
+  const lon = Number(place.longitude);
+  // A single broad query reduces load on public Overpass instances.
+  const query = `[out:json][timeout:25];(nwr(around:12000,${lat},${lon})[tourism~"^(attraction|museum|gallery|viewpoint|zoo|aquarium|theme_park|water_park|artwork)$"];nwr(around:12000,${lat},${lon})[historic~"^(monument|memorial|castle|ruins|archaeological_site|fort)$"];nwr(around:12000,${lat},${lon})[leisure~"^(park|nature_reserve|water_park|amusement_arcade|sports_centre)$"];);out center tags;`;
+  const endpoints = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter"
+  ];
+  let lastError = null;
+  for (const endpoint of endpoints) {
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8", Accept: "application/json" },
+        body: `data=${encodeURIComponent(query)}`
+      });
+      if (!response.ok) {
+        lastError = new Error(`Overpass HTTP ${response.status}`);
+        if ([429, 502, 503, 504].includes(response.status)) continue;
+        break;
+      }
+      const data = await response.json().catch(() => ({}));
+      const seen = new Set();
+      const activities = (Array.isArray(data.elements) ? data.elements : [])
+        .map((element) => osmElementToActivity(element, place.name || city))
+        .filter((item) => {
+          if (!item || seen.has(item.id)) return false;
+          seen.add(item.id);
+          return true;
+        })
+        .map((item) => ({ ...item, distanceKm: Math.round(Math.hypot(item.latitude - lat, (item.longitude - lon) * Math.cos(lat * Math.PI / 180)) * 111) }))
+        .sort((a, b) => a.distanceKm - b.distanceKm)
+        .slice(0, limit)
+        .map(({ distanceKm, ...item }) => item);
+      return { activities, cityInfo: { name: place.name, country: place.country, latitude: lat, longitude: lon } };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError || new Error("تعذّر الاتصال بخدمة OpenStreetMap Overpass.");
+}
+
+async function fetchTicketmasterEvents(city, limit) {
+  const apiKey = String(process.env.TICKETMASTER_API_KEY || "").trim();
+  if (!apiKey) return { events: [], configured: false };
+  const url = new URL("https://app.ticketmaster.com/discovery/v2/events.json");
+  url.searchParams.set("apikey", apiKey);
+  url.searchParams.set("city", city);
+  url.searchParams.set("size", String(Math.min(limit, 20)));
+  url.searchParams.set("sort", "date,asc");
+  url.searchParams.set("locale", "*");
+  const response = await fetch(url.toString(), { headers: { Accept: "application/json" } });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    console.warn(`Ticketmaster events HTTP ${response.status}:`, detail.slice(0, 250));
+    return { events: [], configured: true, error: `Ticketmaster HTTP ${response.status}` };
+  }
+  const data = await response.json().catch(() => ({}));
+  const rawEvents = Array.isArray(data?._embedded?.events) ? data._embedded.events : [];
+  const events = rawEvents.map((event) => {
+    const venue = event?._embedded?.venues?.[0] || {};
+    const location = [venue.city?.name, venue.name].filter(Boolean).join(" – ");
+    const start = event?.dates?.start || {};
+    const dateLabel = start.localDate ? `${start.localDate}${start.localTime ? ` ${start.localTime}` : ""}` : "موعد الفعالية غير محدد";
+    const image = Array.isArray(event.images) ? event.images.find((item) => item.ratio === "16_9" && item.url) || event.images[0] : null;
+    return {
+      id: `ticketmaster-${event.id}`,
+      name: String(event.name || "فعالية").trim(),
+      area: location || city,
+      rating: "فعالية معلنة",
+      desc: `${event.classifications?.[0]?.segment?.name || "فعالية"} · ${dateLabel}`,
+      category: event.classifications?.[0]?.genre?.name || "فعالية",
+      mapUrl: event.url || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${location} ${city}`)}`,
+      eventUrl: event.url || "",
+      imageUrl: image?.url || "",
+      startDate: start.dateTime || start.localDate || "",
+      source: "ticketmaster"
+    };
+  });
+  return { events, configured: true };
+}
 
 app.get("/api/activities", async (req, res) => {
   try {
@@ -334,132 +463,44 @@ app.get("/api/activities", async (req, res) => {
     const cacheKey = `${city.toLowerCase()}__${limit}`;
     const cached = activitiesCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < ACTIVITIES_CACHE_TTL_MS) {
-      return res.json({ ok: true, cached: true, source: "foursquare", activities: cached.activities });
+      return res.json({ ok: true, cached: true, ...cached.data });
     }
 
-    const fsqKey = process.env.FOURSQUARE_API_KEY;
-    if (!fsqKey) return res.status(503).json({ error: "FOURSQUARE_API_KEY غير مضبوط في Railway." });
-
-    const auth = /^Bearer\s+/i.test(fsqKey.trim()) ? fsqKey.trim() : `Bearer ${fsqKey.trim()}`;
-    // Use Foursquare's parent category IDs first; broad English text searches alone
-    // can miss attractions, especially when the local place category is not named in English.
-    const categorySearches = [
-      { label: "Landmarks and Outdoors", ids: "4d4b7105d754a06377d81259" },
-      { label: "Arts and Entertainment", ids: "4d4b7104d754a06370d81259" },
-      { label: "Events", ids: "4d4b7105d754a06373d81259" },
-      { label: "Sports and Recreation", ids: "4f4528bc4b90abdf24c9de85" }
-    ];
-    const textSearches = ["tourist attraction", "landmark", "museum", "park", "things to do"];
-    const allPlaces = [];
-    const seen = new Set();
-    const upstreamErrors = [];
-
-    async function runSearch(params, label) {
-      const url = new URL("https://places-api.foursquare.com/places/search");
-      for (const [key, value] of Object.entries(params)) {
-        if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, String(value));
-      }
-      const response = await fetch(url.toString(), {
-        headers: {
-          Authorization: auth,
-          "X-Places-Api-Version": "2025-06-17",
-          Accept: "application/json"
-        }
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        const detail = String(data?.message || data?.error || `HTTP ${response.status}`).slice(0, 250);
-        upstreamErrors.push({ search: label, status: response.status, message: detail });
-        console.warn(`Foursquare activities (${label}) returned ${response.status}:`, detail);
-        return { stop: [401, 403, 429].includes(response.status), results: [] };
-      }
-      return { stop: false, results: Array.isArray(data?.results) ? data.results : [] };
-    }
-
-    function addPlaces(places) {
-      for (const place of places) {
-        const name = String(place?.name || "").trim();
-        const placeId = String(place?.fsq_place_id || place?.fsq_id || `${name}__${place?.location?.formatted_address || ""}`);
-        if (!name || seen.has(placeId)) continue;
-        const categories = Array.isArray(place.categories) ? place.categories.map((c) => c?.name).filter(Boolean) : [];
-        const categoryText = categories.join("، ");
-        const reject = /restaurant|cafe|coffee|bar|food|مطعم|مقهى|كافيه|طعام|بار/i.test(`${name} ${categoryText}`);
-        if (reject) continue;
-        seen.add(placeId);
-        const loc = place.location || {};
-        const area = loc.neighborhood || loc.locality || loc.formatted_address || city;
-        const lat = place.geocodes?.main?.latitude ?? place.latitude;
-        const lng = place.geocodes?.main?.longitude ?? place.longitude;
-        const mapUrl = typeof lat === "number" && typeof lng === "number"
-          ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`
-          : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${area} ${city}`)}`;
-        allPlaces.push({
-          name,
-          rating: typeof place.rating === "number"
-            ? `${(place.rating > 5 ? place.rating / 2 : place.rating).toFixed(1)} ★`
-            : "غير متوفر",
-          area,
-          desc: String(categoryText || "مكان سياحي أو ترفيهي").trim(),
-          mapUrl,
-          source: "foursquare"
-        });
-      }
-    }
-
-    for (const item of categorySearches) {
-      if (allPlaces.length >= limit) break;
-      const result = await runSearch({
-        near: city,
-        fsq_category_ids: item.ids,
-        limit: Math.min(limit, 50),
-        sort: "POPULARITY",
-        fields: "fsq_place_id,name,rating,categories,location,geocodes"
-      }, item.label);
-      addPlaces(result.results);
-      if (result.stop) break;
-    }
-
-    // Text search is a secondary pass to supplement category matches.
-    if (allPlaces.length < limit && !upstreamErrors.some((e) => [401, 403, 429].includes(e.status))) {
-      for (const term of textSearches) {
-        if (allPlaces.length >= limit) break;
-        const result = await runSearch({
-          query: term,
-          near: city,
-          limit: Math.min(limit, 50),
-          sort: "POPULARITY",
-          fields: "fsq_place_id,name,rating,categories,location,geocodes"
-        }, term);
-        addPlaces(result.results);
-        if (result.stop) break;
-      }
-    }
-
-    const activities = allPlaces.slice(0, limit);
-    if (!activities.length) {
-      if (upstreamErrors.length) {
-        const first = upstreamErrors[0];
-        return res.status(first.status === 401 || first.status === 403 ? 502 : first.status === 429 ? 503 : 502).json({
-          error: "Foursquare رفض طلب البحث أو تعذّر إكماله.",
-          foursquareStatus: first.status,
-          details: upstreamErrors
-        });
-      }
+    const [osmResult, ticketmasterResult] = await Promise.all([
+      fetchOpenStreetMapActivities(city, limit + 5).catch((error) => ({ activities: [], error: error.message })),
+      fetchTicketmasterEvents(city, 5).catch((error) => ({ events: [], configured: Boolean(process.env.TICKETMASTER_API_KEY), error: error.message }))
+    ]);
+    const attractions = osmResult.activities || [];
+    const events = ticketmasterResult.events || [];
+    // Activities section: real upcoming events first, then additional mapped OSM experiences.
+    const activities = [
+      ...events,
+      ...attractions.filter((item) => !attractions.slice(0, 4).some((top) => top.id === item.id))
+    ].slice(0, 5);
+    const payload = {
+      source: "openstreetmap",
+      sources: { attractions: "OpenStreetMap / Overpass", events: ticketmasterResult.configured ? "Ticketmaster Discovery API" : "Ticketmaster غير مفعّل" },
+      count: attractions.length,
+      attractions: attractions.slice(0, 4),
+      events,
+      activities,
+      ticketmasterConfigured: ticketmasterResult.configured,
+      ticketmasterError: ticketmasterResult.error || null,
+      cityInfo: osmResult.cityInfo || null
+    };
+    if (!attractions.length && !events.length) {
       return res.status(404).json({
-        error: `لم يعثر Foursquare على أماكن سياحية أو فعاليات في ${city}.`,
-        searchedCategories: categorySearches.map((x) => x.label),
-        searchedTerms: textSearches
+        error: `لم نعثر على أماكن مسجلة في OpenStreetMap أو فعاليات متاحة في ${city}.`,
+        details: { openStreetMap: osmResult.error || null, ticketmaster: ticketmasterResult.error || (ticketmasterResult.configured ? null : "أضف TICKETMASTER_API_KEY للحصول على الفعاليات القادمة.") }
       });
     }
-
-    activitiesCache.set(cacheKey, { ts: Date.now(), activities });
-    return res.json({ ok: true, cached: false, source: "foursquare", count: activities.length, activities });
+    activitiesCache.set(cacheKey, { ts: Date.now(), data: payload });
+    return res.json({ ok: true, cached: false, ...payload });
   } catch (error) {
-    console.error("Foursquare activities error:", error);
-    return res.status(500).json({ error: "حدث خطأ أثناء جلب الأماكن السياحية من Foursquare." });
+    console.error("OpenStreetMap/Ticketmaster activities error:", error);
+    return res.status(502).json({ error: "تعذّر جلب الأماكن السياحية أو الفعاليات حالياً.", details: String(error.message || error).slice(0, 300) });
   }
 });
-
 
 const crypto = require("crypto");
 
