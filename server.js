@@ -1,232 +1,724 @@
 const express = require("express");
-const crypto = require("crypto");
+const path = require("path");
 const { Pool } = require("pg");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const GEMINI_MODEL = (process.env.GEMINI_MODEL || "gemini-2.5-flash")
+  .replace(/^models\//, "")
+  .trim();
+const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
+const GROQ_VISION_MODEL = process.env.GROQ_VISION_MODEL || "meta-llama/llama-4-scout-17b-16e-instruct";
 
-app.use(express.json({ limit: "25mb" }));
-app.use(express.static(__dirname));
+app.use(express.json({ limit: "8mb" }));
+app.use(express.static(path.join(__dirname, "public")));
 
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false
-});
+const pool = process.env.DATABASE_URL
+  ? new Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl: process.env.PGSSLMODE === "disable" ? false : { rejectUnauthorized: false },
+      max: 10,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 10000
+    })
+  : null;
 
-const DEFAULT_ADMIN_CODE = process.env.ADMIN_CODE || "NADLAN0105";
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-const activeSessions = new Map();
-
-function hashSecret(secret) {
-  return crypto.createHash("sha256").update(String(secret)).digest("hex");
-}
-
-function createAdminSession() {
-  const token = crypto.randomBytes(32).toString("hex");
-  activeSessions.set(token, { expiresAt: Date.now() + SESSION_TTL_MS });
-  return token;
-}
-
-function isAdminAuthorized(req) {
-  const token = String(req.headers["x-admin-token"] || "").trim();
-  if (!token) return false;
-  const session = activeSessions.get(token);
-  if (!session) return false;
-  if (Date.now() > session.expiresAt) {
-    activeSessions.delete(token);
-    return false;
+let databaseReady;
+async function ensureDatabase() {
+  if (!pool) throw new Error("DATABASE_URL غير مضبوط. اربطي خدمة PostgreSQL مع التطبيق في Railway.");
+  if (!databaseReady) {
+    databaseReady = pool.query(`
+      CREATE TABLE IF NOT EXISTS bookings (
+        id TEXT PRIMARY KEY,
+        pnr TEXT NOT NULL,
+        booking_data JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS bookings_pnr_idx ON bookings (pnr);
+    `).catch((error) => {
+      databaseReady = null;
+      throw error;
+    });
   }
-  return true;
+  await databaseReady;
 }
 
-function requireAdmin(req, res, next) {
-  if (!isAdminAuthorized(req)) {
-    return res.status(401).json({ error: "غير مصرح: يرجى تسجيل الدخول إلى قسم الإدارة أولاً." });
-  }
-  return next();
+const weatherCache = new Map();
+const WEATHER_CACHE_TTL_MS = 2 * 60 * 60 * 1000; // ساعتان
+
+function mapWeatherCodeToArabic(code) {
+  if (code === 0) return "صافٍ";
+  if ([1, 2].includes(code)) return "غائم جزئياً";
+  if (code === 3) return "غائم";
+  if ([45, 48].includes(code)) return "ضباب";
+  if ([51, 53, 55, 61, 63, 80, 81].includes(code)) return "زخات خفيفة إلى متوسطة";
+  if ([65, 82].includes(code)) return "أمطار غزيرة";
+  if ([71, 73, 75, 77, 85, 86].includes(code)) return "ثلوج";
+  if ([95, 96, 99].includes(code)) return "عواصف رعدية";
+  return "متقلب";
 }
 
-async function initDatabase() {
-  if (!process.env.DATABASE_URL) return;
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS bookings (
-      id TEXT PRIMARY KEY,
-      pnr TEXT NOT NULL,
-      first_name TEXT NOT NULL,
-      last_name TEXT NOT NULL,
-      destination TEXT NOT NULL,
-      passengers JSONB NOT NULL DEFAULT '[]'::jsonb,
-      notes TEXT NOT NULL DEFAULT '',
-      stations JSONB NOT NULL DEFAULT '[]'::jsonb,
-      vouchers JSONB NOT NULL DEFAULT '{}'::jsonb,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-  `);
-
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS admin_settings (
-      key TEXT PRIMARY KEY,
-      value_hash TEXT NOT NULL,
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-  `);
-
-  const existing = await pool.query(
-    `SELECT value_hash FROM admin_settings WHERE key = 'admin_code_hash' LIMIT 1`
-  );
-  if (!existing.rows.length) {
-    await pool.query(
-      `INSERT INTO admin_settings (key, value_hash) VALUES ('admin_code_hash', $1)
-       ON CONFLICT (key) DO NOTHING`,
-      [hashSecret(DEFAULT_ADMIN_CODE)]
-    );
-  }
-}
-
-async function verifyAdminCodeInDb(enteredCode) {
-  const cleanCode = String(enteredCode || "").trim();
-  if (!cleanCode) return false;
-
-  if (process.env.DATABASE_URL) {
-    const res = await pool.query(
-      `SELECT value_hash FROM admin_settings WHERE key = 'admin_code_hash' LIMIT 1`
-    );
-    if (res.rows.length) {
-      return res.rows[0].value_hash === hashSecret(cleanCode);
-    }
-  }
-  return cleanCode === DEFAULT_ADMIN_CODE;
-}
-
-app.post("/api/admin/login", async (req, res) => {
+app.get("/api/weather", async (req, res) => {
   try {
-    const ok = await verifyAdminCodeInDb(req.body?.code);
-    if (!ok) {
-      return res.status(401).json({ error: "رمز الإدارة غير صحيح." });
+    const city = String(req.query.city || "").trim();
+    if (!city) {
+      return res.status(400).json({ error: "يرجى تحديد اسم المدينة (city)." });
     }
-    const token = createAdminSession();
-    return res.json({ ok: true, token });
-  } catch (err) {
-    console.error("Admin login error:", err);
-    return res.status(500).json({ error: "تعذر التحقق من رمز الإدارة." });
-  }
-});
 
-app.post("/api/admin/change-code", requireAdmin, async (req, res) => {
-  try {
-    const newCode = String(req.body?.newCode || "").trim();
-    if (newCode.length < 4) {
-      return res.status(400).json({ error: "يجب أن يكون الرمز الجديد 4 أحرف أو أرقام على الأقل." });
+    const cacheKey = city.toLowerCase();
+    const cached = weatherCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < WEATHER_CACHE_TTL_MS) {
+      return res.json({ ok: true, cached: true, ...cached.data });
     }
-    if (!process.env.DATABASE_URL) {
-      return res.status(500).json({ error: "قاعدة البيانات غير مفعلة." });
+
+    // 1) تحويل اسم المدينة إلى إحداثيات (خط عرض وطول)
+    const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=ar&format=json`;
+    const geoRes = await fetch(geoUrl);
+    const geoData = await geoRes.json().catch(() => ({}));
+    const place = geoData?.results?.[0];
+
+    if (!place) {
+      return res.status(404).json({ error: `لم يتم العثور على مدينة باسم "${city}".` });
     }
-    await pool.query(
-      `INSERT INTO admin_settings (key, value_hash, updated_at)
-       VALUES ('admin_code_hash', $1, NOW())
-       ON CONFLICT (key) DO UPDATE SET value_hash = EXCLUDED.value_hash, updated_at = NOW()`,
-      [hashSecret(newCode)]
-    );
-    return res.json({ ok: true, message: "تم تحديث رمز الإدارة في قاعدة البيانات." });
-  } catch (err) {
-    console.error("Change admin code error:", err);
-    return res.status(500).json({ error: "تعذر تحديث رمز الإدارة." });
+
+    // 2) جلب توقعات الطقس لـ 5 أيام
+    const forecastUrl =
+      `https://api.open-meteo.com/v1/forecast` +
+      `?latitude=${place.latitude}` +
+      `&longitude=${place.longitude}` +
+      `&daily=weathercode,temperature_2m_max,temperature_2m_min` +
+      `&timezone=auto&forecast_days=5`;
+
+    const forecastRes = await fetch(forecastUrl);
+    const forecastData = await forecastRes.json().catch(() => ({}));
+    const daily = forecastData?.daily;
+
+    if (!daily || !Array.isArray(daily.time)) {
+      return res.status(502).json({ error: "تعذر جلب توقعات الطقس من المزود." });
+    }
+
+    const days = daily.time.map((date, idx) => {
+      const code = daily.weathercode?.[idx];
+      return {
+        date,
+        maxTemp: Math.round(daily.temperature_2m_max?.[idx]),
+        minTemp: Math.round(daily.temperature_2m_min?.[idx]),
+        condition: mapWeatherCodeToArabic(code),
+        code
+      };
+    });
+
+    const payload = {
+      city: place.name,
+      country: place.country || "",
+      days
+    };
+
+    weatherCache.set(cacheKey, { ts: Date.now(), data: payload });
+    return res.json({ ok: true, cached: false, ...payload });
+  } catch (error) {
+    console.error("Weather API error:", error);
+    return res.status(500).json({ error: "حدث خطأ أثناء جلب بيانات الطقس." });
   }
 });
 
-app.get("/api/bookings", async (req, res) => {
+const ratesCache = new Map();
+const RATES_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 ساعات
+
+app.get("/api/rates", async (req, res) => {
   try {
-    if (!process.env.DATABASE_URL) {
-      return res.status(500).json({ error: "DATABASE_URL is not configured." });
+    const base = String(req.query.from || "EUR").trim().toUpperCase();
+    const toList = String(req.query.to || "USD,ILS")
+      .split(",")
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+
+    const cacheKey = `${base}__${toList.join(",")}`;
+    const cached = ratesCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < RATES_CACHE_TTL_MS) {
+      return res.json({ ok: true, cached: true, base, rates: cached.rates });
     }
+
+    const apiRes = await fetch(`https://open.er-api.com/v6/latest/${encodeURIComponent(base)}`);
+    const apiData = await apiRes.json().catch(() => ({}));
+    if (!apiRes.ok || apiData?.result !== "success" || !apiData?.rates) {
+      return res.status(502).json({ error: "تعذر جلب أسعار الصرف حالياً." });
+    }
+
+    const rates = {};
+    for (const code of toList) {
+      if (typeof apiData.rates[code] === "number") {
+        rates[code] = apiData.rates[code];
+      }
+    }
+
+    ratesCache.set(cacheKey, { ts: Date.now(), rates });
+    return res.json({ ok: true, cached: false, base, rates });
+  } catch (error) {
+    console.error("Rates API error:", error);
+    return res.status(500).json({ error: "حدث خطأ أثناء جلب أسعار الصرف." });
+  }
+});
+
+const halalCache = new Map();
+const HALAL_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 ساعات
+
+async function fetchHalalRestaurantsFromAI(city, limit) {
+  const geminiKey = process.env.GEMINI_API_KEY;
+  const groqKey = process.env.GROQ_API_KEY;
+  if (!geminiKey && !groqKey) return null;
+
+  const prompt = `أعطني قائمة بأشهر ${limit} مطاعم حلال حقيقية وموثوقة للسياح في مدينة "${city}".
+أعد النتيجة بصيغة JSON فقط بدون أي شرح إضافي بالشكل التالي:
+{
+  "restaurants": [
+    { "name": "اسم المطعم", "rating": "4.7 ★", "cuisine": "نوع المطبخ أو الحي", "address": "العنوان أو الحي في ${city}" }
+  ]
+}`;
+
+  const geminiBody = {
+    contents: [{ role: "user", parts: [{ text: prompt }] }],
+    generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
+  };
+
+  let rawText = "";
+
+  if (geminiKey) {
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+      const gRes = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(geminiBody)
+      });
+      const gData = await gRes.json().catch(() => ({}));
+      if (gRes.ok) {
+        rawText = gData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      }
+    } catch (_) {}
+  }
+
+  if (!rawText && groqKey) {
+    const groqRes = await callGroqFallback(geminiBody, groqKey);
+    if (groqRes.ok) {
+      rawText = groqRes.geminiFormatted?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    }
+  }
+
+  if (!rawText) return null;
+
+  try {
+    const cleaned = rawText.replace(/```json|```/gi, "").trim();
+    const parsed = JSON.parse(cleaned);
+    const list = Array.isArray(parsed?.restaurants) ? parsed.restaurants : [];
+    if (!list.length) return null;
+
+    return list.slice(0, limit).map((item, idx) => {
+      const name = String(item?.name || `مطعم حلال ${idx + 1}`).trim();
+      const address = String(item?.address || item?.cuisine || city).trim();
+      const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${address} ${city}`)}`;
+      return {
+        name,
+        rating: String(item?.rating || "4.6 ★").trim(),
+        cuisine: String(item?.cuisine || city).trim(),
+        address,
+        mapUrl
+      };
+    });
+  } catch (_) {
+    return null;
+  }
+}
+
+app.get("/api/halal-restaurants", async (req, res) => {
+  try {
+    const city = String(req.query.city || "").trim();
+    const query = String(req.query.query || "halal restaurant").trim() || "halal restaurant";
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5, 1), 5);
+
+    if (!city) {
+      return res.status(400).json({ error: "يرجى تحديد اسم المدينة (city)." });
+    }
+
+    const cacheKey = `${city.toLowerCase()}__${query.toLowerCase()}__${limit}`;
+    const cached = halalCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < HALAL_CACHE_TTL_MS) {
+      return res.json({ ok: true, cached: true, source: cached.source || "cache", restaurants: cached.restaurants });
+    }
+
+    const fsqKey = process.env.FOURSQUARE_API_KEY;
+    let fsqErrorStatus = null;
+
+    if (fsqKey) {
+      try {
+        const url = new URL("https://places-api.foursquare.com/places/search");
+        url.searchParams.set("query", query);
+        url.searchParams.set("near", city);
+        url.searchParams.set("limit", String(limit));
+        url.searchParams.set("fields", "name,rating,categories,location,geocodes");
+
+        const authHeader = /^Bearer\s+/i.test(fsqKey.trim())
+          ? fsqKey.trim()
+          : `Bearer ${fsqKey.trim()}`;
+
+        const response = await fetch(url.toString(), {
+          headers: {
+            Authorization: authHeader,
+            "X-Places-Api-Version": "2025-06-17",
+            Accept: "application/json"
+          }
+        });
+
+        if (response.ok) {
+          const data = await response.json().catch(() => ({}));
+          const restaurants = (Array.isArray(data?.results) ? data.results : [])
+            .slice(0, limit)
+            .map((place, idx) => {
+              const name = String(place?.name || `مطعم حلال ${idx + 1}`).trim();
+              const loc = place?.location || {};
+              const address =
+                loc.formatted_address ||
+                [loc.address, loc.neighborhood, loc.locality || city].filter(Boolean).join("، ") ||
+                city;
+              const lat = place?.geocodes?.main?.latitude ?? place?.latitude;
+              const lng = place?.geocodes?.main?.longitude ?? place?.longitude;
+              const mapUrl =
+                typeof lat === "number" && typeof lng === "number"
+                  ? `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`
+                  : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${address}`)}`;
+
+              return {
+                name,
+                rating:
+                  typeof place?.rating === "number"
+                    ? `${(place.rating > 5 ? place.rating / 2 : place.rating).toFixed(1)} ★`
+                    : "4.6 ★",
+                cuisine:
+                  place?.categories?.[0]?.name ||
+                  loc.neighborhood ||
+                  loc.locality ||
+                  city,
+                address,
+                mapUrl
+              };
+            });
+
+          if (restaurants.length > 0) {
+            halalCache.set(cacheKey, { ts: Date.now(), source: "foursquare", restaurants });
+            return res.json({ ok: true, cached: false, source: "foursquare", restaurants });
+          }
+        } else {
+          fsqErrorStatus = response.status;
+          console.warn(`Foursquare returned ${response.status} for ${city}, switching to AI fallback...`);
+        }
+      } catch (fsqErr) {
+        console.warn("Foursquare request failed, switching to AI fallback:", fsqErr.message);
+      }
+    }
+
+    // Fallback تلقائي إلى Gemini / Groq عند تعذر Foursquare أو رجوع 429
+    const aiRestaurants = await fetchHalalRestaurantsFromAI(city, limit);
+    if (aiRestaurants && aiRestaurants.length > 0) {
+      halalCache.set(cacheKey, { ts: Date.now(), source: "ai", restaurants: aiRestaurants });
+      return res.json({ ok: true, cached: false, source: "ai", restaurants: aiRestaurants });
+    }
+
+    return res.status(fsqErrorStatus || 503).json({
+      error: fsqErrorStatus
+        ? `Foursquare HTTP ${fsqErrorStatus} وتعذر التبديل إلى المزود الاحتياطي.`
+        : "تعذر جلب المطاعم الحلال حالياً."
+    });
+  } catch (error) {
+    console.error("Halal restaurants route error:", error);
+    return res.status(500).json({ error: "حدث خطأ أثناء جلب المطاعم الحلال." });
+  }
+});
+
+
+const activitiesCache = new Map();
+const ACTIVITIES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+app.get("/api/activities", async (req, res) => {
+  try {
+    const city = String(req.query.city || "").trim();
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5, 1), 5);
+    if (!city) {
+      return res.status(400).json({ error: "يرجى تحديد اسم المدينة (city)." });
+    }
+
+    const cacheKey = `${city.toLowerCase()}__${limit}`;
+    const cached = activitiesCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < ACTIVITIES_CACHE_TTL_MS) {
+      return res.json({ ok: true, cached: true, activities: cached.activities });
+    }
+
+    const geminiKey = process.env.GEMINI_API_KEY;
+    const groqKey = process.env.GROQ_API_KEY;
+
+    const prompt = `اقترح أبرز ${limit} فعاليات وأنشطة سياحية وترفيهية حقيقية في مدينة "${city}".
+شروط صارمة:
+1. ممنوع تماماً اقتراح أي مطاعم، مقاهي، كافيهات، أسواق طعام، أو تجارب تذوق.
+2. ركّز على: الجولات الترفيهية، الرحلات البحرية أو السفاري، المتاحف، العروض الحية، والأنشطة والمغامرات.
+أعد النتيجة بصيغة JSON فقط بدون أي شرح إضافي بالشكل التالي:
+{
+  "activities": [
+    { "name": "اسم الفعالية", "rating": "4.8 ★", "area": "المنطقة أو نوع النشاط", "desc": "وصف مختصر مفيد بالعربية" }
+  ]
+}`;
+
+    const geminiBody = {
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
+    };
+
+    let rawText = "";
+    if (geminiKey) {
+      try {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+        const gRes = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(geminiBody)
+        });
+        const gData = await gRes.json().catch(() => ({}));
+        if (gRes.ok) {
+          rawText = gData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        }
+      } catch (_) {}
+    }
+
+    if (!rawText && groqKey) {
+      const groqRes = await callGroqFallback(geminiBody, groqKey);
+      if (groqRes.ok) {
+        rawText = groqRes.geminiFormatted?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      }
+    }
+
+    const bannedWords = ["مطعم", "مقهى", "كافيه", "مأكولات", "طعام", "عشاء", "غداء", "restaurant", "cafe", "coffee", "halal", "dining"];
+    let activities = [];
+
+    if (rawText) {
+      try {
+        const cleaned = rawText.replace(/```json|```/gi, "").trim();
+        const parsed = JSON.parse(cleaned);
+        const list = Array.isArray(parsed?.activities) ? parsed.activities : [];
+        activities = list
+          .filter((item) => {
+            const text = `${item?.name || ""} ${item?.area || ""} ${item?.desc || ""}`.toLowerCase();
+            return !bannedWords.some((w) => text.includes(w));
+          })
+          .slice(0, limit)
+          .map((item, idx) => {
+            const name = String(item?.name || `فعالية سياحية ${idx + 1}`).trim();
+            const area = String(item?.area || city).trim();
+            const desc = String(item?.desc || `نشاط سياحي وترفيهي مميز في ${city}`).trim();
+            return {
+              name,
+              rating: String(item?.rating || "4.8 ★").trim(),
+              area,
+              desc,
+              mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${area} ${city}`)}`
+            };
+          });
+      } catch (_) {}
+    }
+
+    if (!activities.length) {
+      const defaults = [
+        { name: `رحلة بحرية أو قارب في ${city}`, rating: "4.8 ★", area: "الواجهة البحرية", desc: "جولة بحرية ممتعة لاستكشاف الساحل والمعالم القريبة." },
+        { name: `جولة في البلدة القديمة والأحياء التاريخية في ${city}`, rating: "4.8 ★", area: "وسط المدينة", desc: "استكشاف الطابع المعماري والثقافي للمدينة." },
+        { name: `زيارة أبرز المتاحف والمعارض في ${city}`, rating: "4.7 ★", area: "المراكز الثقافية", desc: "تجربة ثقافية وفنية غنية تناسب مختلف الأعمار." },
+        { name: `صعود أعلى نقطة إطلالة بانورامية في ${city}`, rating: "4.9 ★", area: "المرتفعات", desc: "مشاهدة بانورامية شاملة لمعالم المدينة." },
+        { name: `نزهة في الحدائق والمتنزهات المفتوحة في ${city}`, rating: "4.7 ★", area: "الحدائق العامة", desc: "مساحات خضراء وأنشطة خارجية مريحة." }
+      ];
+      activities = defaults.slice(0, limit).map((item) => ({
+        ...item,
+        mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${item.name} ${city}`)}`
+      }));
+    }
+
+    activitiesCache.set(cacheKey, { ts: Date.now(), activities });
+    return res.json({ ok: true, cached: false, activities });
+  } catch (error) {
+    console.error("Activities API error:", error);
+    return res.status(500).json({ error: "حدث خطأ أثناء جلب الفعاليات السياحية." });
+  }
+});
+
+app.get("/api/health", async (_req, res) => {
+  try {
+    await ensureDatabase();
+    await pool.query("SELECT 1");
+    res.json({ ok: true, service: "Nadlantours", database: "connected" });
+  } catch (error) {
+    res.status(503).json({ ok: false, service: "Nadlantours", database: "disconnected", error: error.message });
+  }
+});
+
+// Booking data is stored in Railway PostgreSQL, not in the visitor's browser.
+app.get("/api/bookings", async (_req, res) => {
+  try {
+    await ensureDatabase();
     const result = await pool.query(
-      `SELECT id, pnr, first_name, last_name, destination, passengers, notes, stations, vouchers
-       FROM bookings
-       ORDER BY created_at DESC`
+      "SELECT booking_data FROM bookings ORDER BY created_at DESC, id DESC"
     );
-    const bookings = result.rows.map((r) => ({
-      id: r.id,
-      pnr: r.pnr,
-      firstName: r.first_name,
-      lastName: r.last_name,
-      destination: r.destination,
-      passengers: r.passengers || [],
-      notes: r.notes || "",
-      stations: r.stations || [],
-      vouchers: r.vouchers || {}
-    }));
-    return res.json({ bookings });
-  } catch (err) {
-    console.error("GET /api/bookings error:", err);
-    return res.status(500).json({ error: "تعذر قراءة الحجوزات من قاعدة البيانات." });
+    res.json({ bookings: result.rows.map((row) => row.booking_data) });
+  } catch (error) {
+    console.error("Bookings read error:", error);
+    res.status(503).json({ error: "تعذر قراءة الحجوزات من قاعدة البيانات. تأكدي من ربط PostgreSQL في Railway." });
   }
 });
 
-app.post("/api/bookings", requireAdmin, async (req, res) => {
+app.post("/api/bookings", async (req, res) => {
   try {
-    if (!process.env.DATABASE_URL) {
-      return res.status(500).json({ error: "DATABASE_URL is not configured." });
+    await ensureDatabase();
+    const booking = req.body;
+    if (!booking || typeof booking !== "object" || Array.isArray(booking)) {
+      return res.status(400).json({ error: "بيانات الحجز غير صالحة." });
     }
-    const b = req.body || {};
-    if (!b.id || !b.pnr || !b.firstName || !b.lastName) {
-      return res.status(400).json({ error: "بيانات الحجز غير مكتملة." });
+    const id = String(booking.id || "").trim();
+    const pnr = String(booking.pnr || "").trim().toUpperCase();
+    if (!id || !pnr || !booking.firstName || !booking.lastName) {
+      return res.status(400).json({ error: "يرجى إدخال رقم الحجز واسم الزبون." });
     }
-
+    const saved = { ...booking, id, pnr };
     await pool.query(
-      `INSERT INTO bookings (id, pnr, first_name, last_name, destination, passengers, notes, stations, vouchers, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8::jsonb, $9::jsonb, NOW())
+      `INSERT INTO bookings (id, pnr, booking_data)
+       VALUES ($1, $2, $3::jsonb)
        ON CONFLICT (id) DO UPDATE SET
          pnr = EXCLUDED.pnr,
-         first_name = EXCLUDED.first_name,
-         last_name = EXCLUDED.last_name,
-         destination = EXCLUDED.destination,
-         passengers = EXCLUDED.passengers,
-         notes = EXCLUDED.notes,
-         stations = EXCLUDED.stations,
-         vouchers = EXCLUDED.vouchers,
+         booking_data = EXCLUDED.booking_data,
          updated_at = NOW()`,
-      [
-        String(b.id),
-        String(b.pnr).toUpperCase(),
-        String(b.firstName),
-        String(b.lastName),
-        String(b.destination || "وجهة السفر"),
-        JSON.stringify(Array.isArray(b.passengers) ? b.passengers : []),
-        String(b.notes || ""),
-        JSON.stringify(Array.isArray(b.stations) ? b.stations : []),
-        JSON.stringify(b.vouchers && typeof b.vouchers === "object" ? b.vouchers : {})
-      ]
+      [id, pnr, JSON.stringify(saved)]
     );
-    return res.json({ ok: true });
-  } catch (err) {
-    console.error("POST /api/bookings error:", err);
-    return res.status(500).json({ error: "تعذر حفظ الحجز في قاعدة البيانات." });
+    res.json({ ok: true, booking: saved });
+  } catch (error) {
+    console.error("Booking save error:", error);
+    res.status(500).json({ error: "تعذر حفظ الحجز في قاعدة البيانات." });
   }
 });
 
-app.delete("/api/bookings/:id", requireAdmin, async (req, res) => {
+app.delete("/api/bookings/:id", async (req, res) => {
   try {
-    if (!process.env.DATABASE_URL) {
-      return res.status(500).json({ error: "DATABASE_URL is not configured." });
-    }
-    await pool.query(`DELETE FROM bookings WHERE id = $1`, [String(req.params.id)]);
-    return res.json({ ok: true });
-  } catch (err) {
-    console.error("DELETE /api/bookings/:id error:", err);
-    return res.status(500).json({ error: "تعذر حذف الحجز من قاعدة البيانات." });
+    await ensureDatabase();
+    const result = await pool.query("DELETE FROM bookings WHERE id = $1", [req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ error: "الحجز غير موجود." });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("Booking delete error:", error);
+    res.status(500).json({ error: "تعذر حذف الحجز من قاعدة البيانات." });
   }
 });
 
-initDatabase()
-  .then(() => {
-    app.listen(PORT, () => {
-      console.log(`Nadlantours server running on port ${PORT}`);
-    });
-  })
-  .catch((err) => {
-    console.error("Database initialization failed:", err);
-    app.listen(PORT, () => {
-      console.log(`Nadlantours server running on port ${PORT} (DB pending)`);
-    });
+const geminiCache = new Map();
+const GEMINI_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 ساعات
+
+function getCacheKeyForGemini(body) {
+  try {
+    const textPart = body?.contents?.[0]?.parts?.find((p) => typeof p?.text === "string")?.text || "";
+    const cityMatch = textPart.match(/لمدينة\s+"([^"]+)"/);
+    if (cityMatch && cityMatch[1]) {
+      return `dest_intel_${cityMatch[1].trim().toLowerCase()}`;
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function buildGroqMessagesFromGeminiBody(body) {
+  const messages = [];
+  const systemText = body?.systemInstruction?.parts
+    ?.map((p) => (typeof p?.text === "string" ? p.text : ""))
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+
+  if (systemText) {
+    messages.push({ role: "system", content: systemText });
+  }
+
+  let hasPdf = false;
+  let hasImage = false;
+
+  const contents = Array.isArray(body?.contents) ? body.contents : [];
+  for (const turn of contents) {
+    const role = turn?.role === "model" ? "assistant" : "user";
+    const parts = Array.isArray(turn?.parts) ? turn.parts : [];
+    const contentParts = [];
+
+    for (const part of parts) {
+      if (typeof part?.text === "string" && part.text.trim()) {
+        contentParts.push({ type: "text", text: part.text });
+      } else if (part?.inlineData?.data && part?.inlineData?.mimeType) {
+        const mime = String(part.inlineData.mimeType).toLowerCase();
+        if (mime.includes("pdf")) {
+          hasPdf = true;
+        } else if (mime.startsWith("image/")) {
+          hasImage = true;
+          contentParts.push({
+            type: "image_url",
+            image_url: {
+              url: `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`
+            }
+          });
+        }
+      }
+    }
+
+    if (contentParts.length === 1 && contentParts[0].type === "text") {
+      messages.push({ role, content: contentParts[0].text });
+    } else if (contentParts.length > 0) {
+      messages.push({ role, content: contentParts });
+    }
+  }
+
+  // تأكد أن أول رسالة بعد system هي user لتجنب رفض Groq
+  const firstNonSystemIdx = messages.findIndex((m) => m.role !== "system");
+  if (firstNonSystemIdx !== -1 && messages[firstNonSystemIdx].role === "assistant") {
+    messages.splice(firstNonSystemIdx, 1);
+  }
+
+  const wantsJson = body?.generationConfig?.responseMimeType === "application/json";
+  return { messages, hasPdf, hasImage, wantsJson };
+}
+
+async function callGroqFallback(body, groqApiKey) {
+  const { messages, hasPdf, hasImage, wantsJson } = buildGroqMessagesFromGeminiBody(body);
+  if (hasPdf || !messages.length) {
+    return { ok: false, reason: hasPdf ? "PDF غير مدعوم مباشرة في Groq" : "محتوى فارغ" };
+  }
+
+  const modelToUse = hasImage ? GROQ_VISION_MODEL : GROQ_MODEL;
+  const payload = {
+    model: modelToUse,
+    messages,
+    temperature: 0.3
+  };
+  if (wantsJson && !hasImage) {
+    payload.response_format = { type: "json_object" };
+  }
+
+  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${groqApiKey}`
+    },
+    body: JSON.stringify(payload)
   });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    return { ok: false, reason: data?.error?.message || `Groq HTTP ${response.status}` };
+  }
+
+  const text = data?.choices?.[0]?.message?.content || "";
+  if (!text) {
+    return { ok: false, reason: "رد فارغ من Groq" };
+  }
+
+  return {
+    ok: true,
+    provider: "groq",
+    geminiFormatted: {
+      candidates: [
+        {
+          content: {
+            role: "model",
+            parts: [{ text }]
+          }
+        }
+      ]
+    }
+  };
+}
+
+app.post("/api/gemini", async (req, res) => {
+  const geminiKey = process.env.GEMINI_API_KEY;
+  const groqKey = process.env.GROQ_API_KEY;
+  console.log("HIT /api/gemini - geminiKey exists:", Boolean(geminiKey), "groqKey exists:", Boolean(groqKey));
+  if (!geminiKey && !groqKey) {
+    return res.status(503).json({
+      error: "المساعد الذكي غير مفعّل. أضف GEMINI_API_KEY أو GROQ_API_KEY في متغيرات Railway."
+    });
+  }
+
+  const cacheKey = getCacheKeyForGemini(req.body);
+  if (cacheKey) {
+    const cached = geminiCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < GEMINI_CACHE_TTL_MS) {
+      return res.json(cached.data);
+    }
+  }
+
+  let geminiErrorMsg = "تعذر الاتصال بخدمة Gemini.";
+  let shouldFallbackToGroq = !geminiKey;
+
+  if (geminiKey) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+    const bodyStr = JSON.stringify(req.body);
+
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: bodyStr
+      });
+      const data = await response.json().catch(() => ({}));
+
+      if (response.ok) {
+        if (cacheKey && data) {
+          geminiCache.set(cacheKey, { ts: Date.now(), data });
+        }
+        return res.json(data);
+      }
+
+      geminiErrorMsg = data?.error?.message || `Gemini HTTP ${response.status}`;
+      if (
+        response.status === 400 ||
+        response.status === 404 ||
+        response.status === 429 ||
+        response.status >= 500
+      ) {
+        shouldFallbackToGroq = true;
+      } else {
+        return res.status(response.status).json({ error: geminiErrorMsg });
+      }
+    } catch (error) {
+      console.error("Gemini primary error, switching to Groq:", error.message);
+      shouldFallbackToGroq = true;
+    }
+  }
+
+  if (shouldFallbackToGroq && groqKey) {
+    console.log("Fallback to Groq triggered | geminiError:", geminiErrorMsg);
+    const groqResult = await callGroqFallback(req.body, groqKey);
+    if (groqResult.ok) {
+      if (cacheKey && groqResult.geminiFormatted) {
+        geminiCache.set(cacheKey, { ts: Date.now(), data: groqResult.geminiFormatted });
+      }
+      return res.json(groqResult.geminiFormatted);
+    }
+    console.error("Groq fallback failed reason:", groqResult.reason);
+    return res.status(429).json({
+      error: `تعذر إتمام الطلب عبر Gemini (${geminiErrorMsg}) و Groq (${groqResult.reason}).`
+    });
+  }
+
+  return res.status(429).json({ error: geminiErrorMsg });
+});
+
+app.get("*", (_req, res) => {
+  res.sendFile(path.join(__dirname, "index.html"));
+});
+
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Nadlantours running on port ${PORT}`);
+});
+
+process.on("SIGTERM", async () => {
+  if (pool) await pool.end().catch(() => {});
+  process.exit(0);
+});
