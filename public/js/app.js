@@ -3722,61 +3722,38 @@ async function fetchHalalRestaurantsFromFoursquare(city) {
   const cleanCity = String(city || "").trim();
   if (!cleanCity) return [];
 
-  const cacheKey = `nt_verified_restaurants_v5_${cleanCity.toLowerCase()}`;
+  const cacheKey = `nt_restaurants_provider_priority_v6_${cleanCity.toLowerCase()}`;
   const cached = halalPlacesCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < HALAL_CACHE_TTL_MS && Array.isArray(cached.items)) {
     return cached.items;
   }
 
-  const seenKeys = new Set();
-  const arabicList = [];
-  const halalList = [];
-
-  const pushUnique = (targetArr, list) => {
-    for (const r of list || []) {
-      if (!r || !r.name || ntIsGenericOrPlaceholderName(r.name, cleanCity) || ntIsRestaurantPermanentlyClosed(r)) {
-        continue;
-      }
-      const key = ntRestaurantDedupKey(r, cleanCity);
-      if (!seenKeys.has(key)) {
-        seenKeys.add(key);
-        targetArr.push(r);
-      }
-    }
-  };
-
   try {
-    // 1) الأولوية الأولى القصوى: المطاعم العربية الصارمة والمفتوحة فقط
-    const arabicRaw = await ntQueryRestaurantsEndpoint(cleanCity, "arabic restaurant", 15, "arabic");
-    const rankedArabicRaw = [...arabicRaw]
-      .filter((item) => !ntIsRestaurantPermanentlyClosed(item) && ntIsStrictArabicRestaurant(item))
-      .map((item, idx) => ({ item, idx, score: ntScoreArabicRestaurant(item) }))
-      .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
-      .map((entry) => entry.item);
+    // السيرفر ينفذ ترتيب المزودات: Groq ثم Gemini ثم Foursquare.
+    const [arabicRaw, halalRaw] = await Promise.all([
+      ntQueryRestaurantsEndpoint(cleanCity, "arabic restaurant", 15, "arabic").catch(() => []),
+      ntQueryRestaurantsEndpoint(cleanCity, "halal restaurant", 15, "halal").catch(() => [])
+    ]);
 
-    pushUnique(arabicList, ntFormatRestaurantItems(rankedArabicRaw, cleanCity, "arabic"));
+    const arabic = ntFormatRestaurantItems(arabicRaw, cleanCity, "arabic");
+    const halal = ntFormatRestaurantItems(halalRaw, cleanCity, "halal");
+    const seen = new Set();
+    const merged = [];
 
-    if (arabicList.length < 5) {
-      const geminiArabic = await ntFetchVerifiedRestaurantsViaGeminiSearch(cleanCity, "arabic");
-      pushUnique(arabicList, geminiArabic);
+    for (const item of [...arabic, ...halal]) {
+      const key = ntRestaurantDedupKey(item, cleanCity);
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(item);
+      }
     }
 
-    // 2) الأولوية الثانية: المطاعم الحلال المفتوحة بعد المطاعم العربية
-    const halalRaw = await ntQueryRestaurantsEndpoint(cleanCity, "halal restaurant", 15, "halal");
-    pushUnique(halalList, ntFormatRestaurantItems(halalRaw, cleanCity, "halal"));
-
-    if (arabicList.length + halalList.length < 5) {
-      const geminiHalal = await ntFetchVerifiedRestaurantsViaGeminiSearch(cleanCity, "halal");
-      pushUnique(halalList, geminiHalal);
+    if (merged.length) {
+      halalPlacesCache.set(cacheKey, { items: merged, ts: Date.now() });
     }
-
-    const mergedOrdered = [...arabicList, ...halalList];
-    if (mergedOrdered.length > 0) {
-      halalPlacesCache.set(cacheKey, { items: mergedOrdered, ts: Date.now() });
-    }
-    return mergedOrdered;
-  } catch (err) {
-    console.warn("Restaurants fetch error:", err);
+    return merged;
+  } catch (error) {
+    console.warn("Restaurants provider chain failed:", error);
     return [];
   }
 }
@@ -5445,93 +5422,58 @@ const NT_ATTRACTIONS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const ntAttractionsCache = new Map();
 
 function ntNormalizeFourLandmarks(city, list) {
-  const c = String(city || "الوجهة").trim();
-  const base4 = [
-    {
-      name: `كورنيش وواجهة ${c} البحرية`,
-      area: c,
-      rating: "4.8 ★",
-      desc: "ممشى وإطلالة بحرية مناسبة للتنزه والاسترخاء.",
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`كورنيش ${c}`)}`
-    },
-    {
-      name: `البلدة القديمة والأسواق التاريخية في ${c}`,
-      area: c,
-      rating: "4.8 ★",
-      desc: "معالم تراثية وأسواق محلية تبرز طابع المدينة.",
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`البلدة القديمة ${c}`)}`
-    },
-    {
-      name: `المرتفعات ونقاط الإطلالة في ${c}`,
-      area: c,
-      rating: "4.9 ★",
-      desc: "إطلالة بانورامية مميزة لمشاهدة معالم المدينة من الأعلى.",
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`إطلالة بانورامية ${c}`)}`
-    },
-    {
-      name: `الحدائق والمتنزهات العامة في ${c}`,
-      area: c,
-      rating: "4.7 ★",
-      desc: "مساحات خضراء ومناطق مفتوحة مناسبة للعائلات.",
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`حدائق ${c}`)}`
-    }
-  ];
-
-  const srcList = Array.isArray(list) ? list : [];
-  return Array.from({ length: 4 }, (_, idx) => {
-    const raw = srcList[idx] || {};
-    const fb = base4[idx];
-    const name = String(raw.name || fb.name).trim();
-    const area = String(raw.area || fb.area || c).trim();
-    const desc = String(raw.desc || fb.desc).trim();
-    const rating = typeof raw.rating === "string" && raw.rating.trim() ? raw.rating.trim() : fb.rating;
-    const mapUrl =
-      typeof raw.mapUrl === "string" && /^https?:\/\//i.test(raw.mapUrl)
-        ? raw.mapUrl
-        : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${area} ${c}`)}`;
-    return { name, area, rating, desc, mapUrl };
-  });
+  const c = String(city || "").trim();
+  return (Array.isArray(list) ? list : [])
+    .filter((raw) => raw && typeof raw.name === "string" && raw.name.trim())
+    .slice(0, 4)
+    .map((raw) => {
+      const name = String(raw.name).trim();
+      const area = String(raw.area || c).trim();
+      return {
+        name,
+        area,
+        rating: String(raw.rating || "غير متوفر"),
+        desc: String(raw.desc || raw.description || "مكان سياحي من بيانات Foursquare"),
+        mapUrl: typeof raw.mapUrl === "string" && /^https?:\/\//i.test(raw.mapUrl)
+          ? raw.mapUrl
+          : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${area} ${c}`)}`
+      };
+    });
 }
 
-function ntBuildFallbackAttractions5(city) {
-  const c = String(city || "الوجهة").trim();
-  const base = [
-    { name: `جولة بحرية أو رحلة قارب — ${c}`, rating: "4.8 ★", area: c, desc: `فعالية بحرية ممتعة لاستكشاف ساحل ${c}.` },
-    { name: `فعالية سوق ليلي ومأكولات شارع — ${c}`, rating: "4.7 ★", area: c, desc: `أجواء مسائية وفعاليات محلية في ${c}.` },
-    { name: `زيارة متحف أو مركز ثقافي — ${c}`, rating: "4.8 ★", area: c, desc: `نشاط ثقافي ومعرفي مميز في ${c}.` },
-    { name: `مدينة ألعاب أو فعالية ترفيهية — ${c}`, rating: "4.7 ★", area: c, desc: `أنشطة ترفيهية مناسبة للشباب والعائلات في ${c}.` },
-    { name: `تلفريك أو جولة طبيعية — ${c}`, rating: "4.9 ★", area: c, desc: `تجربة طبيعية وإطلالة مميزة في ${c}.` }
-  ];
-  return base.map((item) => ({
-    ...item,
-    mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${item.name} ${c}`)}`
-  }));
+function ntBuildFallbackAttractions5(_city) {
+  // لا نعرض أسماء سياحية افتراضية؛ الأماكن والفعاليات يجب أن تأتي من Foursquare فقط.
+  return [];
 }
 
-async function ntFetchFiveFoursquareAttractions(city) {
+async function ntFetchFoursquareActivities(city, limit = 9) {
   const cleanCity = String(city || "").trim();
-  if (!cleanCity) return ntBuildFallbackAttractions5(cleanCity);
+  if (!cleanCity) return [];
 
-  const cacheKey = cleanCity.toLowerCase();
+  const cacheKey = `${cleanCity.toLowerCase()}__${limit}`;
   const cached = ntAttractionsCache.get(cacheKey);
-  if (cached && Date.now() - cached.ts < NT_ATTRACTIONS_CACHE_TTL_MS && Array.isArray(cached.items) && cached.items.length) {
+  if (cached && Date.now() - cached.ts < NT_ATTRACTIONS_CACHE_TTL_MS && Array.isArray(cached.items)) {
     return cached.items;
   }
 
   try {
-    const res = await fetch(`/api/activities?city=${encodeURIComponent(cleanCity)}&limit=5`);
-    if (res.ok) {
-      const payload = await res.json().catch(() => null);
-      const rawList = Array.isArray(payload?.activities) ? payload.activities : [];
-      const cleanList = rawList.filter((item) => !ntIsRestaurantPlace(item)).slice(0, 5);
-      if (cleanList.length) {
-        ntAttractionsCache.set(cacheKey, { items: cleanList, ts: Date.now() });
-        return cleanList;
-      }
+    const res = await fetch(`/api/activities?city=${encodeURIComponent(cleanCity)}&limit=${limit}`);
+    if (!res.ok) return [];
+    const payload = await res.json().catch(() => null);
+    const list = Array.isArray(payload?.activities) ? payload.activities : [];
+    const cleanList = list.filter((item) => item && item.name && !ntIsRestaurantPlace(item));
+    if (cleanList.length) {
+      ntAttractionsCache.set(cacheKey, { items: cleanList, ts: Date.now() });
     }
-  } catch (_) {}
+    return cleanList;
+  } catch (error) {
+    console.warn("Foursquare attractions fetch failed:", error);
+    return [];
+  }
+}
 
-  return ntBuildFallbackAttractions5(cleanCity);
+async function ntFetchFiveFoursquareAttractions(city) {
+  return (await ntFetchFoursquareActivities(city, 9)).slice(4, 9);
 }
 
 function ntEnsureFiveActivitiesSectionBelowFourLandmarks() {
@@ -5604,9 +5546,12 @@ function ntRenderFiveActivitiesGrid(city, attractions5) {
   const targetGrid = ntEnsureFiveActivitiesSectionBelowFourLandmarks();
   if (!targetGrid) return;
 
-  const list5 = Array.isArray(attractions5) && attractions5.length
-    ? attractions5.slice(0, 5)
-    : ntBuildFallbackAttractions5(city);
+  const list5 = Array.isArray(attractions5) ? attractions5.slice(0, 5) : [];
+
+  if (!list5.length) {
+    targetGrid.innerHTML = `<p class="text-xs text-slate-500 text-center py-4">لا توجد نتائج سياحية متاحة من Foursquare حالياً.</p>`;
+    return;
+  }
 
   targetGrid.innerHTML = list5
     .map((a, idx) => {
@@ -5650,22 +5595,21 @@ if (_origFetchDestIntel5Attr) {
 
     const power = ntGetPowerSpecByCity(cleanCity);
     const liveWeather = typeof fetchWeatherFromApi === "function" ? await fetchWeatherFromApi(cleanCity) : null;
-    const [fsqHalal, fsqAttr5, aiPack] = await Promise.all([
-      typeof fetchHalalRestaurantsFromFoursquare === "function" ? fetchHalalRestaurantsFromFoursquare(cleanCity) : Promise.resolve(null),
-      ntFetchFiveFoursquareAttractions(cleanCity),
-      typeof ntFetchFourAiAttractions === "function" ? ntFetchFourAiAttractions(cleanCity) : Promise.resolve(null)
+    const [fsqHalal, fsqPlaces] = await Promise.all([
+      typeof fetchHalalRestaurantsFromFoursquare === "function" ? fetchHalalRestaurantsFromFoursquare(cleanCity) : Promise.resolve([]),
+      ntFetchFoursquareActivities(cleanCity, 9)
     ]);
 
-    const finalHalalList = (fsqHalal && fsqHalal.length) ? fsqHalal : ntBuildFallbackHalalRestaurants(cleanCity);
-    const finalAttr4 = ntNormalizeFourLandmarks(cleanCity, aiPack?.attractions4);
-    const finalAttr5 = (fsqAttr5 && fsqAttr5.length) ? fsqAttr5.slice(0, 5) : ntBuildFallbackAttractions5(cleanCity);
+    const finalHalalList = Array.isArray(fsqHalal) ? fsqHalal : [];
+    const finalAttr4 = ntNormalizeFourLandmarks(cleanCity, fsqPlaces.slice(0, 4));
+    const finalAttr5 = fsqPlaces.slice(4, 9);
 
     renderDestinationSections(cleanCity, {
       ...(liveWeather ? { weather5Days: liveWeather } : {}),
       attractions4: finalAttr4,
       attractions5: finalAttr5,
       halalRestaurants5: finalHalalList,
-      power: aiPack?.power || power
+      power
     });
     ntRenderFourLandmarksGrid(cleanCity, finalAttr4);
     ntRenderFiveActivitiesGrid(cleanCity, finalAttr5);
@@ -5679,9 +5623,7 @@ if (_origRenderDestSections5Attr) {
   renderDestinationSections = function(city, data) {
     const safeData = Object.assign({}, data || {});
     const list4 = ntNormalizeFourLandmarks(city, safeData.attractions4);
-    const list5 = Array.isArray(safeData.attractions5) && safeData.attractions5.length
-      ? safeData.attractions5.slice(0, 5)
-      : ntBuildFallbackAttractions5(city);
+    const list5 = Array.isArray(safeData.attractions5) ? safeData.attractions5.slice(0, 5) : [];
 
     safeData.attractions4 = list4;
     _origRenderDestSections5Attr.call(this, city, safeData);
