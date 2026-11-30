@@ -173,16 +173,26 @@ app.get("/api/rates", async (req, res) => {
 const halalCache = new Map();
 const HALAL_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 ساعات
 
-async function fetchHalalRestaurantsFromAI(city, limit) {
+async function fetchHalalRestaurantsFromAI(city, limit, mode = "halal", query = "") {
   const geminiKey = process.env.GEMINI_API_KEY;
   const groqKey = process.env.GROQ_API_KEY;
   if (!geminiKey && !groqKey) return null;
 
-  const prompt = `أعطني قائمة بأشهر ${limit} مطاعم حلال حقيقية وموثوقة للسياح في مدينة "${city}".
+  const isArabicMode = mode === "arabic" || /arabic|عربي|عربية/i.test(query);
+  const prompt = isArabicMode
+    ? `أعطني قائمة بأشهر ${limit} مطاعم عربية حقيقية وموثوقة ومفتوحة حالياً للسياح في مدينة "${city}".
+اشترط أن تكون مطاعم عربية حقيقية (شامي، لبناني، سوري، فلسطيني، مصري، يمني، مغربي، عراقي، أو مأكولات عربية أصيلة) وليست هندية أو تايلندية أو صينية أو تركية أو إيطالية أو برجر.
 أعد النتيجة بصيغة JSON فقط بدون أي شرح إضافي بالشكل التالي:
 {
   "restaurants": [
-    { "name": "اسم المطعم", "rating": "4.7 ★", "cuisine": "نوع المطبخ أو الحي", "address": "العنوان أو الحي في ${city}" }
+    { "name": "اسم المطعم العربي", "rating": "4.7 ★", "cuisine": "مأكولات عربية أو شامي أو لبناني", "address": "العنوان أو الحي في ${city}", "isArabic": true }
+  ]
+}`
+    : `أعطني قائمة بأشهر ${limit} مطاعم حلال حقيقية وموثوقة ومفتوحة حالياً للسياح في مدينة "${city}".
+أعد النتيجة بصيغة JSON فقط بدون أي شرح إضافي بالشكل التالي:
+{
+  "restaurants": [
+    { "name": "اسم المطعم الحلال", "rating": "4.7 ★", "cuisine": "نوع المطبخ الفعلي", "address": "العنوان أو الحي في ${city}", "isArabic": false }
   ]
 }`;
 
@@ -224,14 +234,15 @@ async function fetchHalalRestaurantsFromAI(city, limit) {
     if (!list.length) return null;
 
     return list.slice(0, limit).map((item, idx) => {
-      const name = String(item?.name || `مطعم حلال ${idx + 1}`).trim();
+      const name = String(item?.name || (isArabicMode ? `مطعم عربي ${idx + 1}` : `مطعم حلال ${idx + 1}`)).trim();
       const address = String(item?.address || item?.cuisine || city).trim();
       const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${address} ${city}`)}`;
       return {
         name,
         rating: String(item?.rating || "4.6 ★").trim(),
-        cuisine: String(item?.cuisine || city).trim(),
+        cuisine: String(item?.cuisine || (isArabicMode ? "مأكولات عربية" : "مأكولات حلال")).trim(),
         address,
+        isArabic: Boolean(isArabicMode || item?.isArabic === true),
         mapUrl
       };
     });
@@ -243,14 +254,15 @@ async function fetchHalalRestaurantsFromAI(city, limit) {
 app.get("/api/halal-restaurants", async (req, res) => {
   try {
     const city = String(req.query.city || "").trim();
-    const query = String(req.query.query || "halal restaurant").trim() || "halal restaurant";
-    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5, 1), 5);
+    const mode = String(req.query.mode || "").trim().toLowerCase();
+    const query = String(req.query.query || (mode === "arabic" ? "arabic restaurant" : "halal restaurant")).trim() || "halal restaurant";
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5, 1), 15);
 
     if (!city) {
       return res.status(400).json({ error: "يرجى تحديد اسم المدينة (city)." });
     }
 
-    const cacheKey = `${city.toLowerCase()}__${query.toLowerCase()}__${limit}`;
+    const cacheKey = `${city.toLowerCase()}__${mode || "default"}__${query.toLowerCase()}__${limit}`;
     const cached = halalCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < HALAL_CACHE_TTL_MS) {
       return res.json({ ok: true, cached: true, source: cached.source || "cache", restaurants: cached.restaurants });
@@ -327,7 +339,7 @@ app.get("/api/halal-restaurants", async (req, res) => {
     }
 
     // Fallback تلقائي إلى Gemini / Groq عند تعذر Foursquare أو رجوع 429
-    const aiRestaurants = await fetchHalalRestaurantsFromAI(city, limit);
+    const aiRestaurants = await fetchHalalRestaurantsFromAI(city, limit, mode, query);
     if (aiRestaurants && aiRestaurants.length > 0) {
       halalCache.set(cacheKey, { ts: Date.now(), source: "ai", restaurants: aiRestaurants });
       return res.json({ ok: true, cached: false, source: "ai", restaurants: aiRestaurants });
@@ -343,7 +355,6 @@ app.get("/api/halal-restaurants", async (req, res) => {
     return res.status(500).json({ error: "حدث خطأ أثناء جلب المطاعم الحلال." });
   }
 });
-
 
 const activitiesCache = new Map();
 const ACTIVITIES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
