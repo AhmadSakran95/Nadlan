@@ -656,6 +656,41 @@ function renderAdminUsersList() {
     .join("");
 }
 
+async function sendAdminUserMutation(userId, payload, isEdit) {
+  const candidates = isEdit && userId
+    ? [
+        { url: `/api/auth/users/${encodeURIComponent(userId)}`, method: "PATCH", body: payload },
+        { url: `/api/users/${encodeURIComponent(userId)}`, method: "PATCH", body: payload },
+        { url: `/api/auth/users/${encodeURIComponent(userId)}`, method: "PUT", body: payload },
+        { url: `/api/users/${encodeURIComponent(userId)}`, method: "PUT", body: payload },
+        { url: "/api/auth/users", method: "POST", body: { id: userId, ...payload } },
+        { url: "/api/users", method: "POST", body: { id: userId, ...payload } }
+      ]
+    : [
+        { url: "/api/auth/users", method: "POST", body: payload },
+        { url: "/api/users", method: "POST", body: payload }
+      ];
+
+  let lastNon404Error = null;
+  for (const c of candidates) {
+    try {
+      return await apiRequest(c.url, {
+        method: c.method,
+        body: JSON.stringify(c.body)
+      });
+    } catch (err) {
+      const msg = String(err?.message || "");
+      if (!msg.includes("404")) {
+        lastNon404Error = err;
+        break;
+      }
+    }
+  }
+
+  if (lastNon404Error) throw lastNon404Error;
+  throw new Error("المسار غير موجود في الباك إند (404) — تأكد من تعريف مسار المستخدمين في السيرفر");
+}
+
 async function createAdminAccount(event) {
   event.preventDefault();
   const displayName = document.getElementById("new-user-display-name")?.value.trim() || "";
@@ -683,34 +718,13 @@ async function createAdminAccount(event) {
   };
 
   try {
-    let savedResp = null;
     if (editingAdminUserId) {
-      try {
-        savedResp = await apiRequest(`/api/auth/users/${encodeURIComponent(editingAdminUserId)}`, {
-          method: "PATCH",
-          body: JSON.stringify(bodyPayload)
-        });
-      } catch (_) {
-        savedResp = await apiRequest(`/api/users/${encodeURIComponent(editingAdminUserId)}`, {
-          method: "PATCH",
-          body: JSON.stringify(bodyPayload)
-        });
-      }
+      await sendAdminUserMutation(editingAdminUserId, bodyPayload, true);
       resetAdminUserForm();
       await fetchAdminUsers();
       showToast("تم تعديل حساب الموظف وصلاحياته بنجاح");
     } else {
-      try {
-        savedResp = await apiRequest("/api/auth/users", {
-          method: "POST",
-          body: JSON.stringify(bodyPayload)
-        });
-      } catch (_) {
-        savedResp = await apiRequest("/api/users", {
-          method: "POST",
-          body: JSON.stringify(bodyPayload)
-        });
-      }
+      const savedResp = await sendAdminUserMutation(null, bodyPayload, false);
       const createdObj = savedResp?.user || savedResp?.data?.user || savedResp?.data || null;
       resetAdminUserForm();
       await fetchAdminUsers();
@@ -733,25 +747,6 @@ async function createAdminAccount(event) {
     showToast(err.message || "تعذر حفظ بيانات الحساب");
   }
 }
-
-async function deleteAdminAccount(userId) {
-  if (!userId) return;
-  try {
-    try {
-      await apiRequest(`/api/auth/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
-    } catch (_) {
-      await apiRequest(`/api/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
-    }
-    if (String(editingAdminUserId) === String(userId)) {
-      resetAdminUserForm();
-    }
-    await fetchAdminUsers();
-    showToast("تم حذف الحساب");
-  } catch (err) {
-    showToast(err.message || "تعذر حذف الحساب");
-  }
-}
-
 function switchPortal(portal) {
   if (portal === "admin" && !adminUnlocked) {
     openAdminCodeModal();
@@ -1195,7 +1190,7 @@ async function processExtractedFile(file, targetType) {
 
     let prompt = "";
     if (extractTargetType === "flight") {
-      prompt = `استخرج بيانات تذكرة الطيران بدقة وأرجع JSON فقط بدون أي نص إضافي.
+      prompt = `استخرج بيانات تذكرة الطيران بدقة وأرجع JSON فقط بدون أي نص إضافي أو علامات markdown.
 إذا كانت رحلة الذهاب أو العودة تحتوي على كونيكشين (أكثر من طائرة/مقطع)، ضع كل طائرة كعنصر مستقل بالترتيب في outboundSegments و returnSegments:
 {
   "passengers": ["اسم المسافر 1", "اسم المسافر 2"],
@@ -1273,10 +1268,25 @@ async function processExtractedFile(file, targetType) {
 
     const result = await callGeminiApi(payload);
     const rawText = extractGeminiText(result);
-    const data = parseJsonLoose(rawText);
+    let data = parseJsonLoose(rawText);
 
     if (!data) {
-      showToast("لم يتمكن النظام من قراءة البيانات من الصورة، يمكنك إدخالها يدوياً");
+      const fallbackResult = await callGeminiApi({
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: `${prompt}\nأرجع JSON صالح فقط بدون أي نص إضافي.` },
+              { inlineData: { mimeType, data: base64Data } }
+            ]
+          }
+        ]
+      });
+      data = parseJsonLoose(extractGeminiText(fallbackResult));
+    }
+
+    if (!data || typeof data !== "object") {
+      showToast("لم يتمكن النظام من قراءة البيانات من الملف، يمكنك إدخالها يدوياً");
       return;
     }
 
@@ -1298,13 +1308,12 @@ async function processExtractedFile(file, targetType) {
     renderStationsEditor();
     showToast("تم استخراج البيانات وتعبئتها بنجاح");
   } catch (err) {
-    showToast("حدث خطأ أثناء استخراج البيانات من الصورة");
+    console.error("Extract error:", err);
+    showToast(err?.message ? `فشل الاستخراج: ${err.message}` : "حدث خطأ أثناء استخراج البيانات من الصورة");
   } finally {
     if (statusBox) statusBox.classList.add("hidden");
   }
 }
-
-
 async function confirmPastedImageExtraction() {
   if (!pasteModalSelectedFile) {
     showToast("يرجى لصق صورة أولاً باستخدام Ctrl+V");
