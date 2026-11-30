@@ -173,129 +173,80 @@ app.get("/api/rates", async (req, res) => {
 const halalCache = new Map();
 const HALAL_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 ساعات
 
-function extractJsonArrayOrObjectFromText(rawText) {
-  if (!rawText) return null;
-  const cleaned = String(rawText).replace(/```json|```/gi, "").trim();
-  try {
-    return JSON.parse(cleaned);
-  } catch (_) {
-    const objMatch = cleaned.match(/\{[\s\S]*\}/);
-    if (objMatch) {
-      try {
-        return JSON.parse(objMatch[0]);
-      } catch (__) {
-        return null;
-      }
-    }
-    return null;
-  }
-}
-
-async function fetchVerifiedRestaurantsFromGeminiSearch(city, limit = 10, mode = "all", query = "") {
+async function fetchHalalRestaurantsFromAI(city, limit, mode = "halal", query = "") {
   const geminiKey = process.env.GEMINI_API_KEY;
-  if (!geminiKey) return null;
+  const groqKey = process.env.GROQ_API_KEY;
+  if (!geminiKey && !groqKey) return null;
 
-  const isArabicOnly = mode === "arabic" || (/arabic|عربي|عربية/i.test(query) && mode !== "halal");
-  const isHalalOnly = mode === "halal";
-
-  let focusInstruction = "";
-  if (isArabicOnly) {
-    focusInstruction = `ابحث في بحث Google الحي عن مطاعم عربية حقيقية ومشهورة ومفتوحة حالياً في مدينة "${city}" (مطبخ عربي، شامي، لبناني، سوري، فلسطيني، مصري، يمني، مغربي، عراقي).
-ممنوع تماماً إدراج أي مطعم هندي أو تايلندي أو صيني أو تركي أو إيطالي أو برجر في هذه القائمة.`;
-  } else if (isHalalOnly) {
-    focusInstruction = `ابحث في بحث Google الحي عن مطاعم حلال حقيقية ومشهورة ومفتوحة حالياً في مدينة "${city}" (مطاعم حاصلة على شهادة حلال أو معروفة بتقديم طعام حلال للسياح المسلمين).`;
-  } else {
-    focusInstruction = `ابحث في بحث Google الحي عن قائمة مرتبة من المطاعم الحقيقية والمفتوحة حالياً في مدينة "${city}":
-1. ابدأ أولاً بالمطاعم العربية الحقيقية (عربي، شامي، لبناني، سوري، فلسطيني، مصري، يمني، مغربي، عراقي) وضع لها "isArabic": true.
-2. بعد المطاعم العربية مباشرة، أضف أشهر المطاعم الحلال المفتوحة في "${city}" وضع لها "isArabic": false.`;
-  }
-
-  const prompt = `${focusInstruction}
-
-شروط صارمة جداً لمنع الأسماء الوهمية:
-- اعتمد فقط على نتائج بحث Google الحية والخرائط (Google Maps / TripAdvisor).
-- ممنوع تماماً تأليف أو اختراع أي اسم مطعم غير موجود فعلياً على أرض الواقع في "${city}".
-- إذا لم تجد إلا 3 أو 4 مطاعم حقيقية ومؤكدة في "${city}"، أرجع الموجود فعلياً فقط ولا تكمل القائمة بأسماء وهمية.
-- اكتب حقل "name" بالاسم الرسمي الحقيقي للمطعم كما يظهر على خرائط Google (بالإنجليزية أو اللغة المحلية للمدينة، ويمكن إضافة الاسم العربي بين قوسين فقط إن وجد).
-- استبعد أي مطعم مغلق نهائياً (Permanently Closed).
-
-أعد النتيجة بصيغة JSON فقط بدون أي نص إضافي:
+  const isArabicMode = mode === "arabic" || /arabic|عربي|عربية/i.test(query);
+  const prompt = isArabicMode
+    ? `أعطني قائمة بأشهر ${limit} مطاعم عربية حقيقية وموثوقة ومفتوحة حالياً للسياح في مدينة "${city}".
+اشترط أن تكون مطاعم عربية حقيقية (شامي، لبناني، سوري، فلسطيني، مصري، يمني، مغربي، عراقي، أو مأكولات عربية أصيلة) وليست هندية أو تايلندية أو صينية أو تركية أو إيطالية أو برجر.
+أعد النتيجة بصيغة JSON فقط بدون أي شرح إضافي بالشكل التالي:
 {
   "restaurants": [
-    {
-      "name": "الاسم الرسمي الحقيقي على Google Maps",
-      "rating": "4.6 ★",
-      "cuisine": "نوع المطبخ الحقيقي بالعربية (مثل: مطعم لبناني / مشاوي عربية / مطعم هندي حلال)",
-      "address": "الحي أو الشارع الفعلي في ${city}",
-      "isArabic": true
-    }
+    { "name": "اسم المطعم العربي", "rating": "4.7 ★", "cuisine": "مأكولات عربية أو شامي أو لبناني", "address": "العنوان أو الحي في ${city}", "isArabic": true }
   ]
-}
-الحد الأقصى للنتائج: ${limit}.`;
+}`
+    : `أعطني قائمة بأشهر ${limit} مطاعم حلال حقيقية وموثوقة ومفتوحة حالياً للسياح في مدينة "${city}".
+أعد النتيجة بصيغة JSON فقط بدون أي شرح إضافي بالشكل التالي:
+{
+  "restaurants": [
+    { "name": "اسم المطعم الحلال", "rating": "4.7 ★", "cuisine": "نوع المطبخ الفعلي", "address": "العنوان أو الحي في ${city}", "isArabic": false }
+  ]
+}`;
 
   const geminiBody = {
     contents: [{ role: "user", parts: [{ text: prompt }] }],
-    tools: [{ google_search: {} }],
-    generationConfig: {
-      temperature: 0.1
-    }
+    generationConfig: { responseMimeType: "application/json", temperature: 0.2 }
   };
 
-  try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiKey)}`;
-    const gRes = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(geminiBody)
-    });
-    const gData = await gRes.json().catch(() => ({}));
-    if (!gRes.ok) {
-      console.warn("Gemini Google Search restaurants error:", gRes.status, gData?.error?.message || "");
-      return null;
-    }
+  let rawText = "";
 
-    const parts = gData?.candidates?.[0]?.content?.parts || [];
-    const rawText = parts.map((p) => p?.text || "").join("\n").trim();
-    const parsed = extractJsonArrayOrObjectFromText(rawText);
+  if (geminiKey) {
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+      const gRes = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(geminiBody)
+      });
+      const gData = await gRes.json().catch(() => ({}));
+      if (gRes.ok) {
+        rawText = gData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      }
+    } catch (_) {}
+  }
+
+  if (!rawText && groqKey) {
+    const groqRes = await callGroqFallback(geminiBody, groqKey);
+    if (groqRes.ok) {
+      rawText = groqRes.geminiFormatted?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    }
+  }
+
+  if (!rawText) return null;
+
+  try {
+    const cleaned = rawText.replace(/```json|```/gi, "").trim();
+    const parsed = JSON.parse(cleaned);
     const list = Array.isArray(parsed?.restaurants) ? parsed.restaurants : [];
     if (!list.length) return null;
 
-    const seen = new Set();
-    const cleaned = [];
-
-    for (const item of list) {
-      const name = String(item?.name || "").trim();
-      if (!name || name.length < 2) continue;
-
-      const dedup = name.toLowerCase().replace(/\s+/g, " ");
-      if (seen.has(dedup)) continue;
-      seen.add(dedup);
-
-      const address = String(item?.address || city).trim();
-      const cuisine = String(item?.cuisine || (isArabicOnly ? "مأكولات عربية" : "مأكولات حلال")).trim();
-      const isArabicFlag = isArabicOnly ? true : isHalalOnly ? false : Boolean(item?.isArabic === true);
+    return list.slice(0, limit).map((item, idx) => {
+      const name = String(item?.name || (isArabicMode ? `مطعم عربي ${idx + 1}` : `مطعم حلال ${idx + 1}`)).trim();
+      const address = String(item?.address || item?.cuisine || city).trim();
       const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${address} ${city}`)}`;
-
-      cleaned.push({
+      return {
         name,
-        rating: String(item?.rating || "4.6 ★").trim().includes("★")
-          ? String(item?.rating || "4.6 ★").trim()
-          : `${String(item?.rating || "4.6").trim()} ★`,
-        cuisine,
+        rating: String(item?.rating || "4.6 ★").trim(),
+        cuisine: String(item?.cuisine || (isArabicMode ? "مأكولات عربية" : "مأكولات حلال")).trim(),
         address,
-        isArabic: isArabicFlag,
-        sourceType: isArabicFlag ? "arabic" : "halal",
+        isArabic: Boolean(isArabicMode || item?.isArabic === true),
         mapUrl
-      });
-
-      if (cleaned.length >= limit) break;
-    }
-
-    // ترتيب صارم: المطاعم العربية أولاً ثم الحلال
-    cleaned.sort((a, b) => (a.isArabic === b.isArabic ? 0 : a.isArabic ? -1 : 1));
-    return cleaned.length ? cleaned : null;
-  } catch (err) {
-    console.warn("fetchVerifiedRestaurantsFromGeminiSearch failed:", err.message);
+      };
+    });
+  } catch (_) {
     return null;
   }
 }
@@ -303,50 +254,29 @@ async function fetchVerifiedRestaurantsFromGeminiSearch(city, limit = 10, mode =
 app.get("/api/halal-restaurants", async (req, res) => {
   try {
     const city = String(req.query.city || "").trim();
-    const mode = String(req.query.mode || "all").trim().toLowerCase();
-    const query = String(req.query.query || "").trim();
-    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 12, 1), 20);
+    const mode = String(req.query.mode || "").trim().toLowerCase();
+    const query = String(req.query.query || (mode === "arabic" ? "arabic restaurant" : "halal restaurant")).trim() || "halal restaurant";
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 5, 1), 15);
 
     if (!city) {
       return res.status(400).json({ error: "يرجى تحديد اسم المدينة (city)." });
     }
 
-    const cacheKey = `gemini_verified_v2__${city.toLowerCase()}__${mode}__${limit}`;
+    const cacheKey = `${city.toLowerCase()}__${mode || "default"}__${query.toLowerCase()}__${limit}`;
     const cached = halalCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < HALAL_CACHE_TTL_MS) {
-      return res.json({
-        ok: true,
-        cached: true,
-        source: cached.source || "gemini-google-search",
-        restaurants: cached.restaurants
-      });
+      return res.json({ ok: true, cached: true, source: cached.source || "cache", restaurants: cached.restaurants });
     }
 
-    // 1) المصدر الأساسي: Gemini مع بحث Google الحي لضمان أسماء مطاعم حقيقية 100%
-    const geminiRestaurants = await fetchVerifiedRestaurantsFromGeminiSearch(city, limit, mode, query);
-    if (geminiRestaurants && geminiRestaurants.length > 0) {
-      halalCache.set(cacheKey, {
-        ts: Date.now(),
-        source: "gemini-google-search",
-        restaurants: geminiRestaurants
-      });
-      return res.json({
-        ok: true,
-        cached: false,
-        source: "gemini-google-search",
-        restaurants: geminiRestaurants
-      });
-    }
-
-    // 2) احتياطي فقط إذا تعذر Gemini: Foursquare
     const fsqKey = process.env.FOURSQUARE_API_KEY;
+    let fsqErrorStatus = null;
+
     if (fsqKey) {
       try {
-        const fsqQuery = query || (mode === "arabic" ? "arabic restaurant" : "halal restaurant");
         const url = new URL("https://places-api.foursquare.com/places/search");
-        url.searchParams.set("query", fsqQuery);
+        url.searchParams.set("query", query);
         url.searchParams.set("near", city);
-        url.searchParams.set("limit", String(Math.min(limit, 15)));
+        url.searchParams.set("limit", String(limit));
         url.searchParams.set("fields", "name,rating,categories,location,geocodes");
 
         const authHeader = /^Bearer\s+/i.test(fsqKey.trim())
@@ -366,7 +296,7 @@ app.get("/api/halal-restaurants", async (req, res) => {
           const restaurants = (Array.isArray(data?.results) ? data.results : [])
             .slice(0, limit)
             .map((place, idx) => {
-              const name = String(place?.name || `مطعم ${idx + 1}`).trim();
+              const name = String(place?.name || `مطعم حلال ${idx + 1}`).trim();
               const loc = place?.location || {};
               const address =
                 loc.formatted_address ||
@@ -399,21 +329,30 @@ app.get("/api/halal-restaurants", async (req, res) => {
             halalCache.set(cacheKey, { ts: Date.now(), source: "foursquare", restaurants });
             return res.json({ ok: true, cached: false, source: "foursquare", restaurants });
           }
+        } else {
+          fsqErrorStatus = response.status;
+          console.warn(`Foursquare returned ${response.status} for ${city}, switching to AI fallback...`);
         }
       } catch (fsqErr) {
-        console.warn("Foursquare fallback failed:", fsqErr.message);
+        console.warn("Foursquare request failed, switching to AI fallback:", fsqErr.message);
       }
     }
 
-    return res.json({
-      ok: true,
-      cached: false,
-      source: "none",
-      restaurants: []
+    // Fallback تلقائي إلى Gemini / Groq عند تعذر Foursquare أو رجوع 429
+    const aiRestaurants = await fetchHalalRestaurantsFromAI(city, limit, mode, query);
+    if (aiRestaurants && aiRestaurants.length > 0) {
+      halalCache.set(cacheKey, { ts: Date.now(), source: "ai", restaurants: aiRestaurants });
+      return res.json({ ok: true, cached: false, source: "ai", restaurants: aiRestaurants });
+    }
+
+    return res.status(fsqErrorStatus || 503).json({
+      error: fsqErrorStatus
+        ? `Foursquare HTTP ${fsqErrorStatus} وتعذر التبديل إلى المزود الاحتياطي.`
+        : "تعذر جلب المطاعم الحلال حالياً."
     });
   } catch (error) {
     console.error("Halal restaurants route error:", error);
-    return res.status(500).json({ error: "حدث خطأ أثناء جلب المطاعم." });
+    return res.status(500).json({ error: "حدث خطأ أثناء جلب المطاعم الحلال." });
   }
 });
 
