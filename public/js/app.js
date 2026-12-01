@@ -6433,24 +6433,6 @@ function ntGetNadlanLogoSvgDataUri() {
   return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
 }
 
-function ntGetDestinationBackdropSvg(destination) {
-  const value = String(destination || "").toLowerCase();
-  let landmark = "";
-  if (/دبي|dubai|الإمارات|uae/.test(value)) {
-    landmark = `<path d="M390 610 L420 610 L425 390 L438 390 L444 610 L466 610 L460 330 L472 330 L478 610 L495 610 L486 250 L500 250 L508 610 L524 610 L512 150 L527 150 L535 610 L550 610 L535 65 L545 65 L555 610 L575 610 L560 340 L574 340 L585 610 L610 610 L610 700 L390 700 Z" fill="#0f3b70"/><path d="M535 65 L540 8 L545 65" fill="none" stroke="#0f3b70" stroke-width="5"/>`;
-  } else if (/باريس|paris|فرنسا|france/.test(value)) {
-    landmark = `<path d="M450 650 L480 650 L465 520 L495 520 L475 430 L505 430 L485 340 L515 340 L500 290 L535 290 L520 250 L550 250 L535 220 L565 220 L550 190 L580 190 L560 165 L595 165 L570 145 L610 145 L580 125 L625 125 L595 110 L640 110 L615 650 Z" fill="#0f3b70"/>`;
-  } else if (/لندن|london|بريطانيا|uk/.test(value)) {
-    landmark = `<path d="M430 650 V300 H470 V260 H490 V220 H510 V260 H530 V300 H570 V650 Z" fill="#0f3b70"/><path d="M485 220 V170 H515 V220 M475 170 H525 M450 340 H550 M450 430 H550 M450 520 H550" stroke="#fff" stroke-width="9" fill="none"/><circle cx="500" cy="390" r="25" fill="#fff"/><path d="M500 390 L500 370 M500 390 L515 400" stroke="#0f3b70" stroke-width="5"/>`;
-  } else if (/اسطنبول|إسطنبول|istanbul|تركيا|turkey/.test(value)) {
-    landmark = `<path d="M390 650 V390 Q500 210 610 390 V650 Z" fill="#0f3b70"/><path d="M420 390 Q500 270 580 390 M480 270 V220 H520 V270 M500 220 V175 M390 410 H610" fill="none" stroke="#0f3b70" stroke-width="13"/><path d="M455 650 V470 Q500 420 545 470 V650" fill="#fff" opacity=".45"/>`;
-  } else {
-    landmark = `<path d="M350 650 V430 H410 V360 H465 V460 H510 V300 H570 V400 H630 V650 Z" fill="#0f3b70"/><path d="M375 470 H390 M430 400 H445 M530 345 H550 M590 445 H610" stroke="#fff" stroke-width="9"/>`;
-  }
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="700" viewBox="0 0 1000 700"><defs><linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#dbeafe"/><stop offset="1" stop-color="#f8fafc"/></linearGradient></defs><rect width="1000" height="700" fill="url(#sky)"/><circle cx="790" cy="150" r="85" fill="#fbbf24" opacity=".25"/><path d="M0 610 Q250 560 500 610 T1000 600 V700 H0Z" fill="#bfdbfe"/>${landmark}<path d="M0 650 H1000" stroke="#1e3a8a" stroke-width="7" opacity=".35"/></svg>`;
-  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
-}
-
 async function ntExportQuoteAsPdf(quoteObjOverride = null) {
   const d = quoteObjOverride || ntSyncQuoteDraftFromDom();
   if (!d.customerName) {
@@ -6458,30 +6440,14 @@ async function ntExportQuoteAsPdf(quoteObjOverride = null) {
     return;
   }
 
-  // افتح نافذة الطباعة فور ضغط المستخدم وقبل أي await؛ Safari على iPhone
-  // يمنع غالباً النوافذ المنبثقة التي تُفتح بعد انتهاء عملية async.
-  const printWin = window.open("about:blank", "_blank");
-  if (!printWin) {
-    showToast("اسمحي بفتح النوافذ المنبثقة لهذا الموقع ثم أعيدي إصدار PDF");
-    return;
-  }
-  printWin.document.write("<!doctype html><html lang='ar' dir='rtl'><meta charset='utf-8'><title>جاري تجهيز الملف</title><body style='font-family:Arial;padding:30px;text-align:center'>جاري تجهيز ملف PDF…</body></html>");
-
   // حفظ تلقائي في قاعدة البيانات (بما في ذلك سعر النت المخفي) قبل التصدير
   if (!quoteObjOverride) {
-    try {
-      await ntSaveCurrentQuote();
-    } catch (saveError) {
-      printWin.close();
-      showToast(saveError.message || "تعذر حفظ العرض قبل إصدار PDF");
-      return;
-    }
+    await ntSaveCurrentQuote();
   }
 
   const totals = ntComputeQuoteTotals(d);
   const sym = ntGetCurrencySymbol(d.currency);
   const logoSrc = document.querySelector("header img")?.src || ntGetNadlanLogoSvgDataUri();
-  const destinationBackdrop = ntGetDestinationBackdropSvg(d.destination);
   const todayFormatted = new Date().toLocaleDateString("ar-EG", {
     year: "numeric",
     month: "long",
@@ -6511,11 +6477,7 @@ async function ntExportQuoteAsPdf(quoteObjOverride = null) {
       padding: 20px;
       direction: rtl;
     }
-    @page { size: A4; margin: 10mm; }
-    html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .sheet {
-      position: relative;
-      isolation: isolate;
       max-width: 820px;
       margin: 0 auto;
       background: #ffffff;
@@ -6524,20 +6486,6 @@ async function ntExportQuoteAsPdf(quoteObjOverride = null) {
       box-shadow: 0 12px 35px rgba(15, 23, 42, 0.12);
       border: 1px solid #e2e8f0;
     }
-    .destination-watermark {
-      position: absolute;
-      z-index: 0;
-      top: 190px;
-      left: 0;
-      right: 0;
-      height: 470px;
-      opacity: .11;
-      pointer-events: none;
-      background: url("${destinationBackdrop}") center center / contain no-repeat;
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
-    }
-    .sheet > :not(.destination-watermark) { position: relative; z-index: 1; }
     .header {
       background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
       color: #ffffff;
@@ -6753,11 +6701,9 @@ async function ntExportQuoteAsPdf(quoteObjOverride = null) {
 <body>
   <div class="print-actions">
     <button class="print-btn" onclick="window.print()">🖨️ حفظ / طباعة كملف PDF</button>
-    <span style="font-size:12px;color:#475569;align-self:center">على iPhone: مشاركة ← طباعة ← كبّري المعاينة بإصبعين ← مشاركة ← حفظ في الملفات</span>
   </div>
 
   <div class="sheet">
-    <div class="destination-watermark" aria-hidden="true"></div>
     <div class="header">
       <div class="brand-box">
         <div class="logo-wrap">
@@ -6866,19 +6812,24 @@ async function ntExportQuoteAsPdf(quoteObjOverride = null) {
   </div>
 
   <script>
-    // لا نستدعي print تلقائياً: Safari على iOS قد يعلّق نافذة PDF
-    // أو يتجاهل نافذة الطباعة قبل اكتمال تحميل الخطوط والصور.
     window.addEventListener("load", function() {
-      document.documentElement.classList.add("pdf-ready");
+      setTimeout(function() {
+        window.print();
+      }, 350);
     });
   </script>
 </body>
 </html>`;
 
+  const printWin = window.open("", "_blank", "width=920,height=860");
+  if (!printWin) {
+    showToast("يرجى السماح بفتح النوافذ المنبثقة (Pop-ups) لتوليد ملف PDF");
+    return;
+  }
   printWin.document.open();
   printWin.document.write(pdfHtml);
   printWin.document.close();
-  showToast("📄 تم تجهيز العرض. اضغطي زر (حفظ / طباعة كملف PDF) داخل الصفحة");
+  showToast("📄 تم فتح عرض السعر الجاهز للحفظ كـ PDF");
 }
 
 function ntRenderQuoteBuilderWorkspace() {
