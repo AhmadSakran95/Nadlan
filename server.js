@@ -881,6 +881,101 @@ app.post("/api/gemini", async (req, res) => {
   return res.status(429).json({ error: geminiErrorMsg });
 });
 
+
+// =======================================================================
+// نظام عروض الأسعار (Quotes) في قسم الإدارة + حفظ سعر النت في PostgreSQL
+// =======================================================================
+let quotesTableReady;
+async function ensureQuotesTable() {
+  await ensureDatabase();
+  if (!quotesTableReady) {
+    quotesTableReady = pool.query(`
+      CREATE TABLE IF NOT EXISTS quotes (
+        id TEXT PRIMARY KEY,
+        quote_code TEXT NOT NULL,
+        customer_name TEXT NOT NULL,
+        destination TEXT,
+        quote_data JSONB NOT NULL,
+        created_by TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS quotes_code_idx ON quotes (quote_code);
+    `).catch((err) => {
+      quotesTableReady = null;
+      throw err;
+    });
+  }
+  await quotesTableReady;
+}
+
+app.get("/api/quotes", async (_req, res) => {
+  try {
+    await ensureQuotesTable();
+    const result = await pool.query(
+      "SELECT quote_data FROM quotes ORDER BY created_at DESC, id DESC"
+    );
+    res.json({ ok: true, quotes: result.rows.map((r) => r.quote_data) });
+  } catch (error) {
+    console.error("Quotes read error:", error);
+    res.status(503).json({ error: "تعذر قراءة عروض الأسعار من قاعدة البيانات." });
+  }
+});
+
+app.post("/api/quotes", async (req, res) => {
+  try {
+    await ensureQuotesTable();
+    const quote = req.body;
+    if (!quote || typeof quote !== "object" || Array.isArray(quote)) {
+      return res.status(400).json({ error: "بيانات عرض السعر غير صالحة." });
+    }
+    const id = String(quote.id || ("q-" + Date.now())).trim();
+    const quoteCode = String(quote.quoteCode || ("QT-" + Math.floor(1000 + Math.random() * 9000))).trim().toUpperCase();
+    const customerName = String(quote.customerName || "زبون ندلان تورز").trim();
+    const destination = String(quote.destination || "").trim();
+    const createdBy = String(quote.createdBy || "الإدارة").trim();
+
+    const saved = {
+      ...quote,
+      id,
+      quoteCode,
+      customerName,
+      destination,
+      createdBy,
+      updatedAt: new Date().toISOString()
+    };
+
+    await pool.query(
+      `INSERT INTO quotes (id, quote_code, customer_name, destination, quote_data, created_by)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+       ON CONFLICT (id) DO UPDATE SET
+         quote_code = EXCLUDED.quote_code,
+         customer_name = EXCLUDED.customer_name,
+         destination = EXCLUDED.destination,
+         quote_data = EXCLUDED.quote_data,
+         updated_at = NOW()`,
+      [id, quoteCode, customerName, destination, JSON.stringify(saved), createdBy]
+    );
+
+    res.json({ ok: true, quote: saved });
+  } catch (error) {
+    console.error("Quote save error:", error);
+    res.status(500).json({ error: "تعذر حفظ عرض السعر في قاعدة البيانات." });
+  }
+});
+
+app.delete("/api/quotes/:id", async (req, res) => {
+  try {
+    await ensureQuotesTable();
+    const result = await pool.query("DELETE FROM quotes WHERE id = $1", [req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ error: "عرض السعر غير موجود." });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("Quote delete error:", error);
+    res.status(500).json({ error: "تعذر حذف عرض السعر من قاعدة البيانات." });
+  }
+});
+
 app.get("*", (_req, res) => {
   res.sendFile(path.join(__dirname, "index.html"));
 });
