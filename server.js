@@ -590,6 +590,157 @@ app.post("/api/users", async (req, res) => {
   }
 });
 
+app.patch("/api/users/:id", async (req, res) => {
+  try {
+    await ensureDefaultAdminAccount();
+    const userId = String(req.params.id || "").trim();
+    if (!userId) {
+      return res.status(400).json({ error: "معرّف الحساب مطلوب." });
+    }
+    const existingRes = await pool.query(
+      "SELECT id, username, display_name, role, password_hash FROM admin_users WHERE id = $1 LIMIT 1",
+      [userId]
+    );
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      return res.status(404).json({ error: "الحساب غير موجود." });
+    }
+
+    const nextUsername = req.body?.username !== undefined
+      ? String(req.body.username || "").trim().toLowerCase()
+      : existing.username;
+    const nextDisplayName = req.body?.displayName !== undefined
+      ? String(req.body.displayName || "").trim()
+      : existing.display_name;
+    const nextRole = req.body?.role !== undefined
+      ? String(req.body.role || "").trim()
+      : existing.role;
+    const nextPassword = String(req.body?.newPassword || req.body?.password || "");
+
+    if (!nextUsername) {
+      return res.status(400).json({ error: "اسم المستخدم لا يمكن أن يكون فارغاً." });
+    }
+    if (nextUsername !== existing.username) {
+      const dup = await pool.query(
+        "SELECT id FROM admin_users WHERE LOWER(username) = $1 AND id <> $2 LIMIT 1",
+        [nextUsername, userId]
+      );
+      if (dup.rowCount > 0) {
+        return res.status(409).json({ error: "اسم المستخدم مستخدم مسبقاً." });
+      }
+    }
+
+    let nextPasswordHash = existing.password_hash;
+    if (nextPassword) {
+      if (nextPassword.length < 4) {
+        return res.status(400).json({ error: "كلمة المرور يجب أن تكون 4 أحرف على الأقل." });
+      }
+      nextPasswordHash = hashAdminPassword(nextPassword);
+    }
+
+    await pool.query(
+      `UPDATE admin_users
+       SET username = $1, display_name = $2, role = $3, password_hash = $4
+       WHERE id = $5`,
+      [nextUsername, nextDisplayName || nextUsername, nextRole || existing.role, nextPasswordHash, userId]
+    );
+
+    return res.json({
+      ok: true,
+      user: {
+        id: existing.id,
+        username: nextUsername,
+        displayName: nextDisplayName || nextUsername,
+        role: nextRole || existing.role
+      }
+    });
+  } catch (error) {
+    console.error("Update user error:", error);
+    return res.status(500).json({ error: "تعذر تحديث بيانات الحساب." });
+  }
+});
+
+app.put("/api/auth/profile", async (req, res) => {
+  try {
+    await ensureDefaultAdminAccount();
+    const body = req.body || {};
+    const targetId = String(body.id || body.userId || "").trim();
+    const currentUsername = String(body.currentUsername || body.username || "").trim().toLowerCase();
+
+    let row = null;
+    if (targetId) {
+      const r = await pool.query(
+        "SELECT id, username, display_name, role, password_hash FROM admin_users WHERE id = $1 LIMIT 1",
+        [targetId]
+      );
+      row = r.rows[0] || null;
+    }
+    if (!row && currentUsername) {
+      const r = await pool.query(
+        "SELECT id, username, display_name, role, password_hash FROM admin_users WHERE LOWER(username) = $1 LIMIT 1",
+        [currentUsername]
+      );
+      row = r.rows[0] || null;
+    }
+    if (!row) {
+      const r = await pool.query(
+        "SELECT id, username, display_name, role, password_hash FROM admin_users ORDER BY created_at ASC LIMIT 1"
+      );
+      row = r.rows[0] || null;
+    }
+    if (!row) {
+      return res.status(404).json({ error: "الحساب غير موجود." });
+    }
+
+    const nextUsername = String(body.username || row.username).trim().toLowerCase();
+    const nextDisplayName = String(body.displayName || row.display_name).trim();
+    const nextRole = String(body.role || row.role).trim();
+    const nextPassword = String(body.newPassword || body.password || "");
+
+    if (!nextUsername) {
+      return res.status(400).json({ error: "اسم المستخدم مطلوب." });
+    }
+
+    if (nextUsername !== row.username) {
+      const dup = await pool.query(
+        "SELECT id FROM admin_users WHERE LOWER(username) = $1 AND id <> $2 LIMIT 1",
+        [nextUsername, row.id]
+      );
+      if (dup.rowCount > 0) {
+        return res.status(409).json({ error: "اسم المستخدم مستخدم مسبقاً." });
+      }
+    }
+
+    let nextPasswordHash = row.password_hash;
+    if (nextPassword) {
+      if (nextPassword.length < 4) {
+        return res.status(400).json({ error: "كلمة المرور يجب أن تكون 4 أحرف على الأقل." });
+      }
+      nextPasswordHash = hashAdminPassword(nextPassword);
+    }
+
+    await pool.query(
+      `UPDATE admin_users
+       SET username = $1, display_name = $2, role = $3, password_hash = $4
+       WHERE id = $5`,
+      [nextUsername, nextDisplayName || nextUsername, nextRole || row.role, nextPasswordHash, row.id]
+    );
+
+    return res.json({
+      ok: true,
+      user: {
+        id: row.id,
+        username: nextUsername,
+        displayName: nextDisplayName || nextUsername,
+        role: nextRole || row.role
+      }
+    });
+  } catch (error) {
+    console.error("Update profile error:", error);
+    return res.status(500).json({ error: "تعذر تحديث الملف الشخصي." });
+  }
+});
+
 app.delete("/api/users/:id", async (req, res) => {
   try {
     await ensureDefaultAdminAccount();
