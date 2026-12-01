@@ -7269,7 +7269,7 @@ function ntRenderSavedQuotesList() {
           ${item.internalAdminNotes ? `<p class="text-[11px] text-slate-600 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg font-bold">🔒 ${escapeHtml(item.internalAdminNotes)}</p>` : ""}
 
           <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
-            <button type="button" onclick='ntExportQuoteAsPdf(${JSON.stringify(item).replace(/'/g, "&#39;")})' class="px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-slate-950 text-[11px] font-black cursor-pointer">
+            <button type="button" onclick="ntExportQuotePdfById('${escapeHtml(item.id)}')" class="px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-slate-950 text-[11px] font-black cursor-pointer">
               📄 PDF للزبون
             </button>
             <button type="button" onclick="ntEditSavedQuote('${escapeHtml(item.id)}')" class="px-2.5 py-1.5 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-[11px] font-extrabold cursor-pointer">
@@ -7319,3 +7319,32 @@ window.addEventListener("DOMContentLoaded", () => {
     ntInjectAdminQuoteTabAndPanel();
   }, 200);
 });
+
+
+if (typeof window.ntBuildFallbackHalalRestaurants !== "function") {
+  window.ntBuildFallbackHalalRestaurants = function(city) {
+    const clean = String(city || "الوجهة").trim() || "الوجهة";
+    return [
+      { name: `مطعم الشرق العربي (${clean})`, rating: "4.6", cuisine: "مأكولات عربية وحلال", area: "وسط المدينة", halalStatus: "حلال" },
+      { name: `ديوان الشام للمشويات (${clean})`, rating: "4.5", cuisine: "مشويات وأطباق شرقية", area: "المركز السياحي", halalStatus: "حلال" },
+      { name: `بيت الكرم العربي (${clean})`, rating: "4.5", cuisine: "مأكولات شرق أوسطية", area: "قرب الأسواق", halalStatus: "حلال" },
+      { name: `واحة الزعفران (${clean})`, rating: "4.4", cuisine: "أطباق عائلية حلال", area: "الحي الرئيسي", halalStatus: "حلال" },
+      { name: `ليالي الأندلس (${clean})`, rating: "4.4", cuisine: "مأكولات حلال ومتنوعة", area: "بالقرب من الفنادق", halalStatus: "حلال" }
+    ];
+  };
+}
+
+if (typeof window.ntExportQuotePdfById !== "function") {
+  window.ntExportQuotePdfById = function(quoteId) {
+    const found = (Array.isArray(window.ntQuotesList) ? window.ntQuotesList : []).find(
+      (q) => String(q?.id || "") === String(quoteId || "")
+    );
+    if (!found) {
+      if (typeof showToast === "function") showToast("تعذر العثور على عرض السعر المطلوب");
+      return;
+    }
+    if (typeof ntExportQuoteAsPdf === "function") {
+      ntExportQuoteAsPdf(found);
+    }
+  };
+}
