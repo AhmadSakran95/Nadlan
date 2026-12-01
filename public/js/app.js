@@ -32,6 +32,7 @@ function showToast(msg) {
     banner.classList.remove("flex");
   }, 4000);
 }
+window.showToast = showToast;
 
 function escapeHtml(str) {
   return String(str || "")
@@ -41,6 +42,7 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#039;");
 }
+window.escapeHtml = escapeHtml;
 
 function fileToBase64Data(file) {
   return new Promise((resolve, reject) => {
@@ -53,6 +55,7 @@ function fileToBase64Data(file) {
     reader.readAsDataURL(file);
   });
 }
+window.fileToBase64Data = fileToBase64Data;
 
 function ntFileToDataUrl(file) {
   return new Promise((resolve, reject) => {
@@ -62,6 +65,7 @@ function ntFileToDataUrl(file) {
     reader.readAsDataURL(file);
   });
 }
+window.ntFileToDataUrl = ntFileToDataUrl;
 
 async function callGeminiApi(payload, maxRetries = 2) {
   let delay = 800;
@@ -92,11 +96,13 @@ async function callGeminiApi(payload, maxRetries = 2) {
   }
   return null;
 }
+window.callGeminiApi = callGeminiApi;
 
 function extractGeminiText(result) {
   const parts = result?.candidates?.[0]?.content?.parts || [];
   return parts.map((p) => p.text || "").join("\n").trim();
 }
+window.extractGeminiText = extractGeminiText;
 
 function parseJsonLoose(rawText) {
   if (!rawText) return null;
@@ -111,6 +117,7 @@ function parseJsonLoose(rawText) {
     return null;
   }
 }
+window.parseJsonLoose = parseJsonLoose;
 
 async function apiRequest(url, options = {}) {
   const response = await fetch(url, {
@@ -126,6 +133,7 @@ async function apiRequest(url, options = {}) {
   }
   return payload;
 }
+window.apiRequest = apiRequest;
 
 async function loadBookings() {
   try {
@@ -135,6 +143,47 @@ async function loadBookings() {
     bookings = [];
   }
 }
+window.loadBookings = loadBookings;
+
+// =======================================================================
+// التنقل بين بوابة الزبون وقسم الإدارة والنوافذ المنبثقة (حل خطأ switchPortal)
+// =======================================================================
+function switchPortal(target) {
+  const clientView =
+    document.getElementById("client-portal") ||
+    document.getElementById("clientPortal") ||
+    document.getElementById("customer-view") ||
+    document.querySelector('[data-portal="client"]');
+
+  const adminView =
+    document.getElementById("admin-portal") ||
+    document.getElementById("adminPortal") ||
+    document.getElementById("admin-view") ||
+    document.querySelector('[data-portal="admin"]');
+
+  if (target === "admin") {
+    if (clientView) clientView.classList.add("hidden");
+    if (adminView) adminView.classList.remove("hidden");
+    showToast("تم التبديل إلى قسم الإدارة");
+  } else {
+    if (adminView) adminView.classList.add("hidden");
+    if (clientView) clientView.classList.remove("hidden");
+    showToast("تم التبديل إلى بوابة الزبون");
+  }
+}
+window.switchPortal = switchPortal;
+
+function openThemeModal() {
+  const modal = document.getElementById("theme-modal") || document.getElementById("themeModal");
+  if (modal) modal.classList.remove("hidden");
+}
+window.openThemeModal = openThemeModal;
+
+function closeThemeModal() {
+  const modal = document.getElementById("theme-modal") || document.getElementById("themeModal");
+  if (modal) modal.classList.add("hidden");
+}
+window.closeThemeModal = closeThemeModal;
 
 // =======================================================================
 // محطات الحجز: إضافة فنادق وطيران وتوصيل بأي عدد مطلوب
@@ -152,6 +201,7 @@ function createStationObject(type) {
   }
   return { id, type: "tour", title: "", dateText: "", notes: "" };
 }
+window.createStationObject = createStationObject;
 
 function addStation(type) {
   syncStationsFromDom();
@@ -159,12 +209,14 @@ function addStation(type) {
   renderStationsEditor();
   showToast(type === "hotel" ? "تمت إضافة فندق جديد للحجز" : type === "flight" ? "تمت إضافة رحلة طيران" : "تمت إضافة محطة توصيل");
 }
+window.addStation = addStation;
 
 function removeStation(index) {
   syncStationsFromDom();
   currentStations.splice(index, 1);
   renderStationsEditor();
 }
+window.removeStation = removeStation;
 
 function moveStation(index, direction) {
   syncStationsFromDom();
@@ -175,6 +227,7 @@ function moveStation(index, direction) {
   currentStations[target] = tmp;
   renderStationsEditor();
 }
+window.moveStation = moveStation;
 
 function syncStationsFromDom() {
   for (let i = 0; i < currentStations.length; i++) {
@@ -207,6 +260,7 @@ function syncStationsFromDom() {
     }
   }
 }
+window.syncStationsFromDom = syncStationsFromDom;
 
 function renderStationsEditor() {
   const container = document.getElementById("stations-container");
@@ -279,6 +333,7 @@ function renderStationsEditor() {
     `;
   }).join("");
 }
+window.renderStationsEditor = renderStationsEditor;
 
 // =======================================================================
 // عروض الأسعار + إضافة أي عدد من الفنادق/الطيران/التوصيل
@@ -312,6 +367,7 @@ function ntCreateEmptyQuoteDraft() {
     internalAdminNotes: ""
   };
 }
+window.ntCreateEmptyQuoteDraft = ntCreateEmptyQuoteDraft;
 
 let ntCurrentQuoteDraft = ntCreateEmptyQuoteDraft();
 
@@ -328,6 +384,7 @@ function ntNormalizeQuoteStructure(raw) {
     transfers: Array.isArray(src.transfers) && src.transfers.length ? src.transfers : base.transfers
   };
 }
+window.ntNormalizeQuoteStructure = ntNormalizeQuoteStructure;
 
 function ntGetCurrencySymbol(code) {
   const c = String(code || "ILS").toUpperCase();
@@ -337,6 +394,7 @@ function ntGetCurrencySymbol(code) {
   if (c === "JOD") return "د.أ";
   return "₪";
 }
+window.ntGetCurrencySymbol = ntGetCurrencySymbol;
 
 function ntComputeQuoteTotals(draft) {
   const d = ntNormalizeQuoteStructure(draft);
@@ -353,6 +411,7 @@ function ntComputeQuoteTotals(draft) {
 
   return { totalNet, totalSell, profit: totalSell - totalNet };
 }
+window.ntComputeQuoteTotals = ntComputeQuoteTotals;
 
 function ntSetActiveQuotePasteTarget(kind, index) {
   ntActiveQuotePasteTarget = { kind: kind || "flight", index: Math.max(0, parseInt(index, 10) || 0) };
@@ -360,6 +419,7 @@ function ntSetActiveQuotePasteTarget(kind, index) {
   const label = kind === "hotel" ? "فندق" : kind === "transfer" ? "توصيل" : "طيران";
   if (badge) badge.textContent = `🎯 هدف اللصق: ${label} #${ntActiveQuotePasteTarget.index + 1}`;
 }
+window.ntSetActiveQuotePasteTarget = ntSetActiveQuotePasteTarget;
 
 function ntSyncQuoteDraftFromDom() {
   const d = ntNormalizeQuoteStructure(ntCurrentQuoteDraft);
@@ -409,6 +469,7 @@ function ntSyncQuoteDraftFromDom() {
   ntCurrentQuoteDraft = d;
   return d;
 }
+window.ntSyncQuoteDraftFromDom = ntSyncQuoteDraftFromDom;
 
 function ntResolveCountryPdfBackground(destinationText) {
   const t = String(destinationText || "").trim().toLowerCase();
@@ -466,6 +527,7 @@ function ntResolveCountryPdfBackground(destinationText) {
     </svg>`
   };
 }
+window.ntResolveCountryPdfBackground = ntResolveCountryPdfBackground;
 
 function ntRefreshQuotePriceSummary() {
   const d = ntSyncQuoteDraftFromDom();
@@ -487,6 +549,7 @@ function ntRefreshQuotePriceSummary() {
     bgBadge.textContent = `🖼️ خلفية الـ PDF التلقائية: ${bgInfo.label}`;
   }
 }
+window.ntRefreshQuotePriceSummary = ntRefreshQuotePriceSummary;
 
 function ntAddQuoteItem(kind) {
   const d = ntSyncQuoteDraftFromDom();
@@ -503,6 +566,7 @@ function ntAddQuoteItem(kind) {
   ntCurrentQuoteDraft = d;
   ntRenderQuoteBuilderWorkspace();
 }
+window.ntAddQuoteItem = ntAddQuoteItem;
 
 function ntRemoveQuoteItem(kind, index) {
   const d = ntSyncQuoteDraftFromDom();
@@ -516,6 +580,7 @@ function ntRemoveQuoteItem(kind, index) {
   ntCurrentQuoteDraft = d;
   ntRenderQuoteBuilderWorkspace();
 }
+window.ntRemoveQuoteItem = ntRemoveQuoteItem;
 
 function ntBuildCustomerQuotePdfHtml(draft) {
   const d = ntNormalizeQuoteStructure(draft);
@@ -637,6 +702,7 @@ function ntBuildCustomerQuotePdfHtml(draft) {
 </body>
 </html>`;
 }
+window.ntBuildCustomerQuotePdfHtml = ntBuildCustomerQuotePdfHtml;
 
 // Opens immediately on iPhone / iOS Safari without hanging or spinner loops
 function ntExportQuoteAsPdf(explicitQuote = null) {
@@ -667,6 +733,7 @@ function ntExportQuoteAsPdf(explicitQuote = null) {
     showToast("يرجى السماح بالنوافذ المنبثقة لفتح ملف الـ PDF");
   }
 }
+window.ntExportQuoteAsPdf = ntExportQuoteAsPdf;
 
 async function ntSaveCurrentQuote() {
   const d = ntSyncQuoteDraftFromDom();
@@ -686,6 +753,7 @@ async function ntSaveCurrentQuote() {
   ntRenderQuoteBuilderWorkspace();
   showToast(`تم حفظ عرض السعر (${saved.quoteCode})`);
 }
+window.ntSaveCurrentQuote = ntSaveCurrentQuote;
 
 function ntRenderSavedQuotesList() {
   const host = document.getElementById("nt-saved-quotes-list");
@@ -721,6 +789,7 @@ function ntRenderSavedQuotesList() {
     `;
   }).join("");
 }
+window.ntRenderSavedQuotesList = ntRenderSavedQuotesList;
 
 async function ntDeleteSavedQuote(quoteId) {
   await apiRequest(`/api/quotes/${encodeURIComponent(quoteId)}`, { method: "DELETE" });
@@ -728,6 +797,7 @@ async function ntDeleteSavedQuote(quoteId) {
   ntRenderQuoteBuilderWorkspace();
   showToast("تم حذف العرض");
 }
+window.ntDeleteSavedQuote = ntDeleteSavedQuote;
 
 function ntRenderQuoteBuilderWorkspace() {
   const host = document.getElementById("nt-admin-quotes-workspace");
@@ -904,6 +974,7 @@ function ntRenderQuoteBuilderWorkspace() {
   ntRenderSavedQuotesList();
   ntSetActiveQuotePasteTarget(ntActiveQuotePasteTarget.kind, ntActiveQuotePasteTarget.index);
 }
+window.ntRenderQuoteBuilderWorkspace = ntRenderQuoteBuilderWorkspace;
 
 window.addEventListener("DOMContentLoaded", async () => {
   renderStationsEditor();
