@@ -5828,3 +5828,1494 @@ if (_origDeleteBookingRoleGuard) {
     return _origDeleteBookingRoleGuard.apply(this, arguments);
   };
 }
+
+
+
+// =======================================================================
+// نظام عروض الأسعار (Quote Builder + AI Itinerary + PDF Export + Net Price)
+// =======================================================================
+let ntQuotesList = [];
+let ntActiveQuotePasteTarget = "flight"; // "flight" | "hotel" | "transfer"
+let ntQuoteDraft = null;
+let ntQuoteSearchQuery = "";
+
+function ntCreateDefaultQuoteDraft() {
+  return {
+    id: "",
+    quoteCode: "QT-" + Math.floor(1000 + Math.random() * 9000),
+    customerName: "",
+    customerPhone: "",
+    destination: "",
+    travelDates: "",
+    adultsCount: 2,
+    childrenCount: 0,
+    currency: "ILS",
+    // الطيران
+    hasFlight: true,
+    flightAirline: "",
+    flightRoute: "",
+    outboundDate: "",
+    returnDate: "",
+    flightDetails: "",
+    baggageIncluded: true,
+    baggageWeight: "23 كجم + حقيبة يد 8 كجم",
+    flightSellPrice: "",
+    flightNetPrice: "",
+    flightImagePreview: "",
+    // الفندق
+    hasHotel: true,
+    hotelName: "",
+    hotelStars: "5 نجوم",
+    hotelRoomType: "",
+    hotelMeals: "شامل الإفطار",
+    hotelCheckIn: "",
+    hotelCheckOut: "",
+    hotelNights: "",
+    hotelSellPrice: "",
+    hotelNetPrice: "",
+    hotelImagePreview: "",
+    // التوصيل (اختياري)
+    hasTransfer: false,
+    transferType: "توصيل خاص (مطار ⇄ فندق)",
+    transferFrom: "",
+    transferTo: "",
+    transferNotes: "",
+    transferSellPrice: "",
+    transferNetPrice: "",
+    transferImagePreview: "",
+    // السعر الإجمالي والذكاء الاصطناعي
+    useManualTotalSell: false,
+    manualTotalSellPrice: "",
+    aiFormattedItinerary: "",
+    aiHighlightNotes: "",
+    internalAdminNotes: ""
+  };
+}
+
+function ntEnsureQuoteDraft() {
+  if (!ntQuoteDraft) {
+    ntQuoteDraft = ntCreateDefaultQuoteDraft();
+  }
+  return ntQuoteDraft;
+}
+
+function ntGetCurrencySymbol(code) {
+  const c = String(code || "ILS").toUpperCase();
+  if (c === "ILS") return "₪";
+  if (c === "USD") return "$";
+  if (c === "EUR") return "€";
+  if (c === "GBP") return "£";
+  if (c === "AED") return "د.إ";
+  if (c === "JOD") return "د.أ";
+  return c;
+}
+
+function ntParseNum(val) {
+  const n = parseFloat(String(val ?? "").replace(/[^\d.-]/g, ""));
+  return Number.isFinite(n) ? n : 0;
+}
+
+function ntComputeQuoteTotals(q) {
+  const d = q || ntEnsureQuoteDraft();
+  const flightSell = d.hasFlight ? ntParseNum(d.flightSellPrice) : 0;
+  const hotelSell = d.hasHotel ? ntParseNum(d.hotelSellPrice) : 0;
+  const transferSell = d.hasTransfer ? ntParseNum(d.transferSellPrice) : 0;
+  const sumSell = flightSell + hotelSell + transferSell;
+  const totalSell = d.useManualTotalSell && ntParseNum(d.manualTotalSellPrice) > 0
+    ? ntParseNum(d.manualTotalSellPrice)
+    : sumSell;
+
+  const flightNet = d.hasFlight ? ntParseNum(d.flightNetPrice) : 0;
+  const hotelNet = d.hasHotel ? ntParseNum(d.hotelNetPrice) : 0;
+  const transferNet = d.hasTransfer ? ntParseNum(d.transferNetPrice) : 0;
+  const totalNet = flightNet + hotelNet + transferNet;
+  const profit = totalSell - totalNet;
+
+  return {
+    flightSell,
+    hotelSell,
+    transferSell,
+    totalSell,
+    flightNet,
+    hotelNet,
+    transferNet,
+    totalNet,
+    profit
+  };
+}
+
+async function ntLoadQuotesFromServer() {
+  try {
+    const res = await apiRequest("/api/quotes");
+    ntQuotesList = Array.isArray(res?.quotes) ? res.quotes : [];
+  } catch (err) {
+    console.warn("Quotes fetch warning:", err?.message || err);
+    ntQuotesList = [];
+  }
+  ntRenderSavedQuotesList();
+}
+
+function ntInjectAdminQuoteTabAndPanel() {
+  const adminSec = document.getElementById("admin-section");
+  if (!adminSec) return;
+
+  // 1) شريط التبديل داخل قسم الإدارة: (إدارة الحجوزات | 💼 عرض سعر PDF)
+  let switcherBar = document.getElementById("nt-admin-subview-switcher");
+  if (!switcherBar) {
+    switcherBar = document.createElement("div");
+    switcherBar.id = "nt-admin-subview-switcher";
+    switcherBar.className = "mb-5 flex flex-wrap items-center justify-between gap-3 bg-slate-900 text-white p-3 rounded-3xl border border-amber-400/30 shadow-md";
+    switcherBar.innerHTML = `
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          id="nt-admin-mode-bookings-btn"
+          type="button"
+          onclick="ntSwitchAdminSubView('bookings')"
+          class="px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-black bg-amber-400 text-slate-950 shadow-xs transition cursor-pointer"
+        >
+          📋 إدارة الحجوزات
+        </button>
+        <button
+          id="nt-admin-mode-quotes-btn"
+          type="button"
+          onclick="ntSwitchAdminSubView('quotes')"
+          class="px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-black bg-white/10 hover:bg-white/20 text-white border border-white/15 transition cursor-pointer inline-flex items-center gap-1.5"
+        >
+          <span>💼 عرض سعر (PDF + ذكاء اصطناعي)</span>
+          <span id="nt-quotes-tab-badge" class="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 text-[11px] font-black">0</span>
+        </button>
+      </div>
+      <div class="text-[11px] font-bold text-amber-200/90 px-2">
+        🔒 سعر النت والربح يظهران للإدارة فقط ولا يظهران في ملف الزبون
+      </div>
+    `;
+    adminSec.insertBefore(switcherBar, adminSec.firstChild);
+  }
+
+  // 2) حاوية قسم عروض الأسعار
+  let quoteSection = document.getElementById("nt-admin-quotes-workspace");
+  if (!quoteSection) {
+    quoteSection = document.createElement("div");
+    quoteSection.id = "nt-admin-quotes-workspace";
+    quoteSection.className = "hidden space-y-6";
+    switcherBar.insertAdjacentElement("afterend", quoteSection);
+  }
+
+  ntEnsureQuoteDraft();
+  ntRenderQuoteBuilderWorkspace();
+}
+
+function ntSwitchAdminSubView(mode) {
+  const adminSec = document.getElementById("admin-section");
+  if (!adminSec) return;
+
+  const switcherBar = document.getElementById("nt-admin-subview-switcher");
+  const quoteWorkspace = document.getElementById("nt-admin-quotes-workspace");
+  const btnBookings = document.getElementById("nt-admin-mode-bookings-btn");
+  const btnQuotes = document.getElementById("nt-admin-mode-quotes-btn");
+
+  Array.from(adminSec.children).forEach((child) => {
+    if (child === switcherBar) return;
+    if (child === quoteWorkspace) {
+      if (mode === "quotes") {
+        child.classList.remove("hidden");
+      } else {
+        child.classList.add("hidden");
+      }
+    } else {
+      if (mode === "quotes") {
+        child.classList.add("hidden");
+      } else {
+        child.classList.remove("hidden");
+      }
+    }
+  });
+
+  if (btnBookings && btnQuotes) {
+    if (mode === "quotes") {
+      btnQuotes.className = "px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-black bg-amber-400 text-slate-950 shadow-xs transition cursor-pointer inline-flex items-center gap-1.5";
+      btnBookings.className = "px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-black bg-white/10 hover:bg-white/20 text-white border border-white/15 transition cursor-pointer";
+      ntLoadQuotesFromServer();
+    } else {
+      btnBookings.className = "px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-black bg-amber-400 text-slate-950 shadow-xs transition cursor-pointer";
+      btnQuotes.className = "px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-black bg-white/10 hover:bg-white/20 text-white border border-white/15 transition cursor-pointer inline-flex items-center gap-1.5";
+    }
+  }
+}
+
+function ntSetActiveQuotePasteTarget(target) {
+  ntActiveQuotePasteTarget = target;
+  ["flight", "hotel", "transfer"].forEach((t) => {
+    const zone = document.getElementById(`nt-quote-paste-zone-${t}`);
+    if (!zone) return;
+    if (t === target) {
+      zone.classList.add("ring-2", "ring-amber-400", "bg-amber-50/60", "border-amber-400");
+      zone.classList.remove("border-dashed", "border-slate-300");
+    } else {
+      zone.classList.remove("ring-2", "ring-amber-400", "bg-amber-50/60", "border-amber-400");
+      zone.classList.add("border-dashed", "border-slate-300");
+    }
+  });
+}
+
+function ntSyncQuoteDraftFromDom() {
+  const d = ntEnsureQuoteDraft();
+  const getVal = (id) => document.getElementById(id)?.value ?? "";
+  const getChk = (id) => Boolean(document.getElementById(id)?.checked);
+
+  if (!document.getElementById("nt-q-customer-name")) return d;
+
+  d.customerName = getVal("nt-q-customer-name").trim();
+  d.customerPhone = getVal("nt-q-customer-phone").trim();
+  d.destination = getVal("nt-q-destination").trim();
+  d.travelDates = getVal("nt-q-travel-dates").trim();
+  d.adultsCount = parseInt(getVal("nt-q-adults"), 10) || 2;
+  d.childrenCount = parseInt(getVal("nt-q-children"), 10) || 0;
+  d.currency = getVal("nt-q-currency") || "ILS";
+
+  // طيران
+  d.hasFlight = getChk("nt-q-has-flight");
+  d.flightAirline = getVal("nt-q-flight-airline").trim();
+  d.flightRoute = getVal("nt-q-flight-route").trim();
+  d.outboundDate = getVal("nt-q-outbound-date").trim();
+  d.returnDate = getVal("nt-q-return-date").trim();
+  d.flightDetails = getVal("nt-q-flight-details").trim();
+  d.baggageIncluded = getVal("nt-q-baggage-included") === "yes";
+  d.baggageWeight = getVal("nt-q-baggage-weight").trim();
+  d.flightSellPrice = getVal("nt-q-flight-sell").trim();
+  d.flightNetPrice = getVal("nt-q-flight-net").trim();
+
+  // فندق
+  d.hasHotel = getChk("nt-q-has-hotel");
+  d.hotelName = getVal("nt-q-hotel-name").trim();
+  d.hotelStars = getVal("nt-q-hotel-stars").trim();
+  d.hotelRoomType = getVal("nt-q-hotel-room").trim();
+  d.hotelMeals = getVal("nt-q-hotel-meals").trim();
+  d.hotelCheckIn = getVal("nt-q-hotel-checkin").trim();
+  d.hotelCheckOut = getVal("nt-q-hotel-checkout").trim();
+  d.hotelNights = getVal("nt-q-hotel-nights").trim();
+  d.hotelSellPrice = getVal("nt-q-hotel-sell").trim();
+  d.hotelNetPrice = getVal("nt-q-hotel-net").trim();
+
+  // توصيل
+  d.hasTransfer = getChk("nt-q-has-transfer");
+  d.transferType = getVal("nt-q-transfer-type").trim();
+  d.transferFrom = getVal("nt-q-transfer-from").trim();
+  d.transferTo = getVal("nt-q-transfer-to").trim();
+  d.transferNotes = getVal("nt-q-transfer-notes").trim();
+  d.transferSellPrice = getVal("nt-q-transfer-sell").trim();
+  d.transferNetPrice = getVal("nt-q-transfer-net").trim();
+
+  // الإجمالي والذكاء الاصطناعي
+  d.useManualTotalSell = getChk("nt-q-use-manual-total");
+  d.manualTotalSellPrice = getVal("nt-q-manual-total").trim();
+  d.aiFormattedItinerary = getVal("nt-q-ai-itinerary").trim();
+  d.aiHighlightNotes = getVal("nt-q-ai-notes").trim();
+  d.internalAdminNotes = getVal("nt-q-internal-notes").trim();
+
+  return d;
+}
+
+function ntRefreshQuotePriceSummary() {
+  const d = ntSyncQuoteDraftFromDom();
+  const totals = ntComputeQuoteTotals(d);
+  const sym = ntGetCurrencySymbol(d.currency);
+
+  const sellEl = document.getElementById("nt-q-summary-sell");
+  const netEl = document.getElementById("nt-q-summary-net");
+  const profitEl = document.getElementById("nt-q-summary-profit");
+
+  if (sellEl) sellEl.textContent = `${totals.totalSell.toLocaleString("en-US")} ${sym}`;
+  if (netEl) netEl.textContent = `${totals.totalNet.toLocaleString("en-US")} ${sym}`;
+  if (profitEl) {
+    profitEl.textContent = `${totals.profit >= 0 ? "+" : ""}${totals.profit.toLocaleString("en-US")} ${sym}`;
+    profitEl.className = totals.profit >= 0
+      ? "text-lg font-black text-emerald-400"
+      : "text-lg font-black text-rose-400";
+  }
+}
+
+function ntToggleQuoteBaggageFields() {
+  const sel = document.getElementById("nt-q-baggage-included");
+  const weightInput = document.getElementById("nt-q-baggage-weight");
+  if (!sel || !weightInput) return;
+  if (sel.value === "yes") {
+    weightInput.disabled = false;
+    if (!weightInput.value.trim() || weightInput.value === "بدون حقائب شحن (حقيبة يد فقط)") {
+      weightInput.value = "23 كجم + حقيبة يد 8 كجم";
+    }
+  } else {
+    weightInput.value = "بدون حقائب شحن (حقيبة يد فقط)";
+  }
+  ntSyncQuoteDraftFromDom();
+}
+
+function ntTriggerQuoteFileUpload(targetType) {
+  ntSetActiveQuotePasteTarget(targetType);
+  const input = document.getElementById("nt-quote-hidden-file-input");
+  if (input) {
+    input.dataset.targetType = targetType;
+    input.value = "";
+    input.click();
+  }
+}
+
+async function ntHandleQuoteImageOrFile(file, targetType) {
+  if (!file) return;
+  ntSyncQuoteDraftFromDom();
+  const d = ntEnsureQuoteDraft();
+  const statusEl = document.getElementById("nt-quote-extract-banner");
+  const statusText = document.getElementById("nt-quote-extract-banner-text");
+
+  const labelMap = {
+    flight: "تذكرة الطيران",
+    hotel: "حجز الفندق",
+    transfer: "حجز التوصيل"
+  };
+
+  if (statusEl) statusEl.classList.remove("hidden");
+  if (statusText) statusText.textContent = `🤖 جاري تحليل صورة/ملف ${labelMap[targetType] || ""} بالذكاء الاصطناعي...`;
+
+  try {
+    const dataUrl = await ntFileToDataUrl(file);
+    if (String(file.type || "").startsWith("image/")) {
+      if (targetType === "flight") d.flightImagePreview = dataUrl;
+      if (targetType === "hotel") d.hotelImagePreview = dataUrl;
+      if (targetType === "transfer") d.transferImagePreview = dataUrl;
+    }
+
+    const base64Data = await fileToBase64Data(file);
+    const mimeType = file.type || (file.name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/png");
+
+    let prompt = "";
+    if (targetType === "flight") {
+      prompt = `استخرج بيانات عرض سعر الطيران من الصورة بدقة وأرجع JSON فقط بدون أي نص إضافي:
+{
+  "airline": "اسم شركة الطيران",
+  "route": "المسار مثل تل أبيب ⇄ باتومي",
+  "destination": "المدينة الوجهة النهائية بالعربية",
+  "outboundDate": "تاريخ ووقت الذهاب",
+  "returnDate": "تاريخ ووقت العودة",
+  "flightDetails": "ملخص أرقام الرحلات والتوقفات إن وجدت",
+  "baggageIncluded": true,
+  "baggageWeight": "وزن الحقائب المشمول مثل 23 كجم + 8 كجم يد أو اكتب بدون حقائب",
+  "price": "السعر الظاهر في الصورة كرقم فقط إن وجد"
+}`;
+    } else if (targetType === "hotel") {
+      prompt = `استخرج بيانات عرض سعر الفندق من الصورة بدقة وأرجع JSON فقط بدون أي نص إضافي:
+{
+  "hotelName": "اسم الفندق",
+  "destination": "المدينة بالعربية",
+  "stars": "عدد النجوم مثل 5 نجوم",
+  "roomType": "نوع الغرفة",
+  "meals": "نظام الوجبات مثل شامل الإفطار أو نصف إقامة أو بدون وجبات",
+  "checkIn": "تاريخ الدخول",
+  "checkOut": "تاريخ الخروج",
+  "nights": "عدد الليالي مثل 5 ليالي",
+  "price": "السعر الظاهر في الصورة كرقم فقط إن وجد"
+}`;
+    } else {
+      prompt = `استخرج بيانات التوصيل والمواصلات من الصورة بدقة وأرجع JSON فقط بدون أي نص إضافي:
+{
+  "transferType": "نوع السيارة أو الخدمة مثل سيارة خاصة VIP",
+  "fromLocation": "نقطة الانطلاق",
+  "toLocation": "نقطة الوصول",
+  "notes": "تفاصيل التوصيل ذهاب وعودة أو عدد الركاب",
+  "price": "السعر الظاهر في الصورة كرقم فقط إن وجد"
+}`;
+    }
+
+    const result = await callGeminiApi({
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { text: prompt },
+            { inlineData: { mimeType, data: base64Data } }
+          ]
+        }
+      ],
+      generationConfig: { responseMimeType: "application/json" }
+    });
+
+    const parsed = parseJsonLoose(extractGeminiText(result));
+    if (parsed && typeof parsed === "object") {
+      if (targetType === "flight") {
+        d.hasFlight = true;
+        if (parsed.airline) d.flightAirline = String(parsed.airline).trim();
+        if (parsed.route) d.flightRoute = String(parsed.route).trim();
+        if (parsed.destination && !d.destination) d.destination = String(parsed.destination).trim();
+        if (parsed.outboundDate) d.outboundDate = String(parsed.outboundDate).trim();
+        if (parsed.returnDate) d.returnDate = String(parsed.returnDate).trim();
+        if (parsed.flightDetails) d.flightDetails = String(parsed.flightDetails).trim();
+        if (typeof parsed.baggageIncluded === "boolean") d.baggageIncluded = parsed.baggageIncluded;
+        if (parsed.baggageWeight) d.baggageWeight = String(parsed.baggageWeight).trim();
+        if (parsed.price && !d.flightNetPrice) d.flightNetPrice = String(parsed.price).replace(/[^\d.]/g, "");
+        if (d.outboundDate && d.returnDate && !d.travelDates) {
+          d.travelDates = `${d.outboundDate} — ${d.returnDate}`;
+        }
+      } else if (targetType === "hotel") {
+        d.hasHotel = true;
+        if (parsed.hotelName) d.hotelName = String(parsed.hotelName).trim();
+        if (parsed.destination && !d.destination) d.destination = String(parsed.destination).trim();
+        if (parsed.stars) d.hotelStars = String(parsed.stars).includes("نجم") ? String(parsed.stars).trim() : `${parsed.stars} نجوم`;
+        if (parsed.roomType) d.hotelRoomType = String(parsed.roomType).trim();
+        if (parsed.meals) d.hotelMeals = String(parsed.meals).trim();
+        if (parsed.checkIn) d.hotelCheckIn = String(parsed.checkIn).trim();
+        if (parsed.checkOut) d.hotelCheckOut = String(parsed.checkOut).trim();
+        if (parsed.nights) d.hotelNights = String(parsed.nights).trim();
+        if (parsed.price && !d.hotelNetPrice) d.hotelNetPrice = String(parsed.price).replace(/[^\d.]/g, "");
+      } else {
+        d.hasTransfer = true;
+        if (parsed.transferType) d.transferType = String(parsed.transferType).trim();
+        if (parsed.fromLocation) d.transferFrom = String(parsed.fromLocation).trim();
+        if (parsed.toLocation) d.transferTo = String(parsed.toLocation).trim();
+        if (parsed.notes) d.transferNotes = String(parsed.notes).trim();
+        if (parsed.price && !d.transferNetPrice) d.transferNetPrice = String(parsed.price).replace(/[^\d.]/g, "");
+      }
+      showToast(`✅ تم استخراج بيانات ${labelMap[targetType] || ""} بنجاح`);
+    } else {
+      showToast("تم إرفاق الصورة — يمكنك إكمال البيانات يدوياً");
+    }
+  } catch (err) {
+    console.error("Quote extract error:", err);
+    showToast("حدث خطأ أثناء تحليل الصورة، تم حفظ المعاينة ويمكنك التعبئة يدوياً");
+  } finally {
+    if (statusEl) statusEl.classList.add("hidden");
+    ntRenderQuoteBuilderWorkspace();
+  }
+}
+
+async function ntGenerateAiItineraryForQuote() {
+  const d = ntSyncQuoteDraftFromDom();
+  const totals = ntComputeQuoteTotals(d);
+  const sym = ntGetCurrencySymbol(d.currency);
+
+  const btn = document.getElementById("nt-q-ai-generate-btn");
+  const origHtml = btn ? btn.innerHTML : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = "⏳ جاري تنسيق برنامج الرحلة بالذكاء الاصطناعي...";
+  }
+
+  const prompt = `أنت خبير سياحة وتصميم عروض أسعار في وكالة السفر "ندلان تورز (NADLAN TOURS)".
+رتّب تفاصيل عرض السعر التالي بأسلوب احترافي جذاب ومقنع للزبون باللغة العربية الفصحى الراقية (بدون ذكر أي تكلفة صافية أو سعر نت نهائياً!):
+- اسم الزبون: ${d.customerName || "ضيفنا الكريم"}
+- الوجهة: ${d.destination || "وجهة مميزة"}
+- التواريخ: ${d.travelDates || `${d.outboundDate} إلى ${d.returnDate}`}
+- عدد المسافرين: ${d.adultsCount} بالغين${d.childrenCount > 0 ? ` و ${d.childrenCount} أطفال` : ""}
+- الطيران: ${d.hasFlight ? `${d.flightAirline || "طيران"} | المسار: ${d.flightRoute || "—"} | الذهاب: ${d.outboundDate || "—"} | العودة: ${d.returnDate || "—"} | الحقائب: ${d.baggageIncluded ? `شامل (${d.baggageWeight})` : "بدون حقائب شحن (حقيبة يد فقط)"} | تفاصيل: ${d.flightDetails || "—"}` : "غير مشمول"}
+- الفندق: ${d.hasHotel ? `${d.hotelName || "فندق"} (${d.hotelStars}) | الغرفة: ${d.hotelRoomType || "قياسية"} | الوجبات: ${d.hotelMeals || "—"} | الدخول: ${d.hotelCheckIn || "—"} | الخروج: ${d.hotelCheckOut || "—"} | المدة: ${d.hotelNights || "—"}` : "غير مشمول"}
+- التوصيل: ${d.hasTransfer ? `${d.transferType} من ${d.transferFrom || "المطار"} إلى ${d.transferTo || "الفندق"} (${d.transferNotes || ""})` : "غير مشمول"}
+- السعر الإجمالي للزبون: ${totals.totalSell} ${sym}
+
+أرجع JSON فقط بالشكل التالي:
+{
+  "itinerarySummary": "نص منظم في نقاط واضحة وجذابة يصف خط سير الرحلة من الإقلاع وحتى العودة ومزايا الباقة",
+  "closingNote": "جملة ترحيبية ختامية احترافية باسم ندلان تورز تدعو الزبون لتأكيد الحجز"
+}`;
+
+  try {
+    const result = await callGeminiApi({
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: { responseMimeType: "application/json" }
+    });
+    const parsed = parseJsonLoose(extractGeminiText(result));
+    if (parsed?.itinerarySummary) {
+      d.aiFormattedItinerary = String(parsed.itinerarySummary).trim();
+      if (parsed.closingNote) {
+        d.aiHighlightNotes = String(parsed.closingNote).trim();
+      }
+      ntRenderQuoteBuilderWorkspace();
+      showToast("✨ تم تنسيق برنامج الرحلة بالذكاء الاصطناعي بنجاح");
+    } else {
+      showToast("تعذر توليد النص تلقائياً، يمكنك كتابته يدوياً");
+    }
+  } catch (err) {
+    console.error("AI itinerary error:", err);
+    showToast("حدث خطأ أثناء الاتصال بالذكاء الاصطناعي");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+    }
+  }
+}
+
+async function ntSaveCurrentQuote() {
+  const d = ntSyncQuoteDraftFromDom();
+  if (!d.customerName) {
+    showToast("يرجى إدخال اسم الزبون أولاً");
+    document.getElementById("nt-q-customer-name")?.focus();
+    return null;
+  }
+
+  const totals = ntComputeQuoteTotals(d);
+  const creatorLabel = currentAdminAccount?.displayName || currentAdminAccount?.username || "الإدارة";
+  const quotePayload = {
+    ...d,
+    id: d.id || ("q-" + Date.now()),
+    quoteCode: d.quoteCode || ("QT-" + Math.floor(1000 + Math.random() * 9000)),
+    computedTotals: totals,
+    createdBy: d.createdBy || creatorLabel,
+    updatedBy: creatorLabel
+  };
+
+  try {
+    const res = await apiRequest("/api/quotes", {
+      method: "POST",
+      body: JSON.stringify(quotePayload)
+    });
+    const saved = res?.quote || quotePayload;
+    ntQuoteDraft = saved;
+
+    const idx = ntQuotesList.findIndex((item) => item.id === saved.id);
+    if (idx !== -1) ntQuotesList[idx] = saved;
+    else ntQuotesList.unshift(saved);
+
+    ntRenderQuoteBuilderWorkspace();
+    showToast(`💾 تم حفظ عرض السعر (${saved.quoteCode}) وسعر النت في قاعدة البيانات`);
+    return saved;
+  } catch (err) {
+    console.error("Quote save failed:", err);
+    showToast(err.message || "تعذر حفظ عرض السعر في قاعدة البيانات");
+    return null;
+  }
+}
+
+function ntEditSavedQuote(quoteId) {
+  const found = ntQuotesList.find((q) => q.id === quoteId);
+  if (!found) return;
+  ntQuoteDraft = JSON.parse(JSON.stringify(found));
+  ntRenderQuoteBuilderWorkspace();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  showToast(`تم تحميل عرض السعر ${found.quoteCode} للتعديل`);
+}
+
+function ntResetNewQuote() {
+  ntQuoteDraft = ntCreateDefaultQuoteDraft();
+  ntRenderQuoteBuilderWorkspace();
+  showToast("تم فتح نموذج عرض سعر جديد");
+}
+
+async function ntDeleteSavedQuote(quoteId) {
+  try {
+    await apiRequest(`/api/quotes/${encodeURIComponent(quoteId)}`, { method: "DELETE" });
+    ntQuotesList = ntQuotesList.filter((q) => q.id !== quoteId);
+    if (ntQuoteDraft?.id === quoteId) {
+      ntQuoteDraft = ntCreateDefaultQuoteDraft();
+    }
+    ntRenderQuoteBuilderWorkspace();
+    showToast("🗑️ تم حذف عرض السعر");
+  } catch (err) {
+    showToast(err.message || "تعذر حذف عرض السعر");
+  }
+}
+
+function ntGetNadlanLogoSvgDataUri() {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="220" height="68" viewBox="0 0 220 68">
+    <defs>
+      <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#0f172a"/>
+        <stop offset="100%" stop-color="#1e3a8a"/>
+      </linearGradient>
+      <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#fbbf24"/>
+        <stop offset="100%" stop-color="#d97706"/>
+      </linearGradient>
+    </defs>
+    <rect x="2" y="4" width="60" height="60" rx="16" fill="url(#g1)" stroke="#fbbf24" stroke-width="2.5"/>
+    <path d="M18 42 L46 24 L37 44 L31 37 L24 43 L25 35 Z" fill="url(#gold)"/>
+    <text x="32" y="57" font-family="Arial, sans-serif" font-size="11" font-weight="900" fill="#ffffff" text-anchor="middle" letter-spacing="1.5">NT</text>
+    <text x="74" y="31" font-family="Arial, sans-serif" font-size="18" font-weight="900" fill="#0f172a" letter-spacing="0.5">NADLAN TOURS</text>
+    <text x="74" y="51" font-family="Arial, sans-serif" font-size="14" font-weight="800" fill="#b45309">ندلان تورز للسياحة والسفر</text>
+  </svg>`;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
+
+async function ntExportQuoteAsPdf(quoteObjOverride = null) {
+  const d = quoteObjOverride || ntSyncQuoteDraftFromDom();
+  if (!d.customerName) {
+    showToast("يرجى إدخال اسم الزبون قبل تصدير ملف PDF");
+    return;
+  }
+
+  // حفظ تلقائي في قاعدة البيانات (بما في ذلك سعر النت المخفي) قبل التصدير
+  if (!quoteObjOverride) {
+    await ntSaveCurrentQuote();
+  }
+
+  const totals = ntComputeQuoteTotals(d);
+  const sym = ntGetCurrencySymbol(d.currency);
+  const logoSrc = document.querySelector("header img")?.src || ntGetNadlanLogoSvgDataUri();
+  const todayFormatted = new Date().toLocaleDateString("ar-EG", {
+    year: "numeric",
+    month: "long",
+    day: "numeric"
+  });
+
+  const itineraryHtml = (d.aiFormattedItinerary || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => `<div style="margin-bottom:6px; line-height:1.7;">${escapeHtml(line)}</div>`)
+    .join("");
+
+  // ملاحظة أمنية حاسمة: هذا القالب مخصص للزبون فقط — ممنوع منعاً باتاً تضمين flightNetPrice أو hotelNetPrice أو transferNetPrice أو profit!
+  const pdfHtml = `<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <title>عرض سعر - ${escapeHtml(d.customerName)} - ندلان تورز</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap');
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Cairo', Arial, sans-serif;
+      background: #f1f5f9;
+      color: #0f172a;
+      padding: 20px;
+      direction: rtl;
+    }
+    .sheet {
+      max-width: 820px;
+      margin: 0 auto;
+      background: #ffffff;
+      border-radius: 20px;
+      overflow: hidden;
+      box-shadow: 0 12px 35px rgba(15, 23, 42, 0.12);
+      border: 1px solid #e2e8f0;
+    }
+    .header {
+      background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
+      color: #ffffff;
+      padding: 26px 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 4px solid #f59e0b;
+    }
+    .brand-box {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .logo-wrap {
+      background: #ffffff;
+      padding: 8px 14px;
+      border-radius: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .logo-wrap img {
+      height: 46px;
+      width: auto;
+      object-fit: contain;
+    }
+    .quote-badge {
+      text-align: left;
+    }
+    .quote-badge .tag {
+      display: inline-block;
+      background: #fbbf24;
+      color: #0f172a;
+      font-weight: 900;
+      font-size: 13px;
+      padding: 4px 14px;
+      border-radius: 999px;
+      margin-bottom: 6px;
+    }
+    .quote-badge .meta {
+      font-size: 12px;
+      color: #e2e8f0;
+      font-weight: 700;
+    }
+    .body {
+      padding: 28px 32px;
+    }
+    .client-bar {
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-right: 5px solid #1e3a8a;
+      border-radius: 14px;
+      padding: 16px 20px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+    .client-item span {
+      display: block;
+      font-size: 11px;
+      color: #64748b;
+      font-weight: 700;
+    }
+    .client-item strong {
+      font-size: 14px;
+      color: #0f172a;
+      font-weight: 900;
+    }
+    .section {
+      border: 1px solid #e2e8f0;
+      border-radius: 16px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+      background: #ffffff;
+      page-break-inside: avoid;
+    }
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid #f1f5f9;
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+    }
+    .section-title {
+      font-size: 15px;
+      font-weight: 900;
+      color: #1e3a8a;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .pill-baggage-yes {
+      background: #dcfce7;
+      color: #166534;
+      border: 1px solid #86efac;
+      padding: 3px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 800;
+    }
+    .pill-baggage-no {
+      background: #fef3c7;
+      color: #92400e;
+      border: 1px solid #fcd34d;
+      padding: 3px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 800;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px 18px;
+      font-size: 13px;
+    }
+    .kv {
+      background: #f8fafc;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid #f1f5f9;
+    }
+    .kv span {
+      display: block;
+      font-size: 11px;
+      color: #64748b;
+      font-weight: 700;
+    }
+    .kv strong {
+      color: #0f172a;
+      font-weight: 800;
+    }
+    .ai-box {
+      background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+      border: 1px solid #f59e0b;
+      border-radius: 16px;
+      padding: 18px 20px;
+      margin-bottom: 18px;
+      page-break-inside: avoid;
+    }
+    .ai-box h3 {
+      font-size: 15px;
+      font-weight: 900;
+      color: #92400e;
+      margin-bottom: 10px;
+    }
+    .total-box {
+      background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
+      color: #ffffff;
+      border-radius: 18px;
+      padding: 20px 26px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border: 2px solid #f59e0b;
+      margin-top: 10px;
+      page-break-inside: avoid;
+    }
+    .total-box .label {
+      font-size: 14px;
+      color: #fde68a;
+      font-weight: 800;
+    }
+    .total-box .sub {
+      font-size: 12px;
+      color: #cbd5e1;
+      margin-top: 2px;
+    }
+    .total-box .amount {
+      font-size: 28px;
+      font-weight: 900;
+      color: #fbbf24;
+      direction: ltr;
+    }
+    .footer {
+      background: #f8fafc;
+      border-top: 1px solid #e2e8f0;
+      padding: 16px 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: #475569;
+      font-weight: 700;
+    }
+    .print-actions {
+      max-width: 820px;
+      margin: 0 auto 14px auto;
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+    .print-btn {
+      background: #1e3a8a;
+      color: #ffffff;
+      border: none;
+      padding: 10px 20px;
+      border-radius: 12px;
+      font-family: 'Cairo', sans-serif;
+      font-weight: 800;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    @media print {
+      body { background: #ffffff; padding: 0; }
+      .sheet { box-shadow: none; border: none; border-radius: 0; max-width: 100%; }
+      .print-actions { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="print-actions">
+    <button class="print-btn" onclick="window.print()">🖨️ حفظ / طباعة كملف PDF</button>
+  </div>
+
+  <div class="sheet">
+    <div class="header">
+      <div class="brand-box">
+        <div class="logo-wrap">
+          <img src="${escapeHtml(logoSrc)}" alt="NADLAN TOURS" />
+        </div>
+        <div>
+          <div style="font-size: 20px; font-weight: 900; letter-spacing: 0.5px;">NADLAN TOURS</div>
+          <div style="font-size: 12px; color: #fde68a; font-weight: 700;">ندلان تورز — للسياحة والسفر والعطلات</div>
+        </div>
+      </div>
+      <div class="quote-badge">
+        <div class="tag">عرض سعر سياحي</div>
+        <div class="meta">رقم العرض: ${escapeHtml(d.quoteCode)}</div>
+        <div class="meta">التاريخ: ${escapeHtml(todayFormatted)}</div>
+      </div>
+    </div>
+
+    <div class="body">
+      <div class="client-bar">
+        <div class="client-item">
+          <span>مُعدّ خصيصاً للسيد/ة</span>
+          <strong>${escapeHtml(d.customerName)}</strong>
+        </div>
+        <div class="client-item">
+          <span>الوجهة السياحية</span>
+          <strong>${escapeHtml(d.destination || "حسب البرنامج")}</strong>
+        </div>
+        <div class="client-item">
+          <span>عدد المسافرين والتواريخ</span>
+          <strong>${d.adultsCount} بالغين${d.childrenCount > 0 ? ` + ${d.childrenCount} أطفال` : ""}${d.travelDates ? ` • ${escapeHtml(d.travelDates)}` : ""}</strong>
+        </div>
+      </div>
+
+      ${d.hasFlight ? `
+      <div class="section">
+        <div class="section-head">
+          <div class="section-title">✈️ تفاصيل تذاكر الطيران</div>
+          <span class="${d.baggageIncluded ? "pill-baggage-yes" : "pill-baggage-no"}">
+            ${d.baggageIncluded ? `🧳 شامل الحقائب: ${escapeHtml(d.baggageWeight || "23 كجم")}` : "🎒 غير شامل حقائب الشحن (حقيبة يد فقط)"}
+          </span>
+        </div>
+        <div class="grid-2">
+          <div class="kv"><span>شركة الطيران</span><strong>${escapeHtml(d.flightAirline || "طيران دولي")}</strong></div>
+          <div class="kv"><span>خط السير</span><strong>${escapeHtml(d.flightRoute || d.destination || "—")}</strong></div>
+          <div class="kv"><span>موعد الذهاب</span><strong>${escapeHtml(d.outboundDate || "—")}</strong></div>
+          <div class="kv"><span>موعد العودة</span><strong>${escapeHtml(d.returnDate || "—")}</strong></div>
+          ${d.flightDetails ? `<div class="kv" style="grid-column: span 2;"><span>ملاحظات وتفاصيل الرحلة</span><strong>${escapeHtml(d.flightDetails)}</strong></div>` : ""}
+        </div>
+      </div>
+      ` : ""}
+
+      ${d.hasHotel ? `
+      <div class="section">
+        <div class="section-head">
+          <div class="section-title">🏨 الإقامة الفندقية</div>
+          <span style="background:#eef2ff; color:#1e3a8a; padding:3px 12px; border-radius:999px; font-size:12px; font-weight:800;">
+            ${escapeHtml(d.hotelStars || "5 نجوم")} ${d.hotelNights ? `• ${escapeHtml(d.hotelNights)}` : ""}
+          </span>
+        </div>
+        <div class="grid-2">
+          <div class="kv"><span>اسم الفندق</span><strong>${escapeHtml(d.hotelName || "فندق مختار")}</strong></div>
+          <div class="kv"><span>نوع الغرفة والوجبات</span><strong>${escapeHtml(d.hotelRoomType || "غرفة قياسية")} — ${escapeHtml(d.hotelMeals || "شامل الإفطار")}</strong></div>
+          <div class="kv"><span>تاريخ الدخول (Check-in)</span><strong>${escapeHtml(d.hotelCheckIn || "—")}</strong></div>
+          <div class="kv"><span>تاريخ الخروج (Check-out)</span><strong>${escapeHtml(d.hotelCheckOut || "—")}</strong></div>
+        </div>
+      </div>
+      ` : ""}
+
+      ${d.hasTransfer ? `
+      <div class="section">
+        <div class="section-head">
+          <div class="section-title">🚐 خدمة التوصيل والمواصلات</div>
+          <span style="background:#fef3c7; color:#92400e; padding:3px 12px; border-radius:999px; font-size:12px; font-weight:800;">مشمول في العرض</span>
+        </div>
+        <div class="grid-2">
+          <div class="kv"><span>نوع الخدمة</span><strong>${escapeHtml(d.transferType || "توصيل خاص")}</strong></div>
+          <div class="kv"><span>المسار</span><strong>${escapeHtml(d.transferFrom || "المطار")} ➔ ${escapeHtml(d.transferTo || "الفندق")}</strong></div>
+          ${d.transferNotes ? `<div class="kv" style="grid-column: span 2;"><span>تفاصيل التوصيل</span><strong>${escapeHtml(d.transferNotes)}</strong></div>` : ""}
+        </div>
+      </div>
+      ` : ""}
+
+      ${itineraryHtml ? `
+      <div class="ai-box">
+        <h3>✨ برنامج الرحلة المنسّق</h3>
+        <div style="font-size: 13px; color: #1e293b; font-weight: 600;">
+          ${itineraryHtml}
+        </div>
+        ${d.aiHighlightNotes ? `<div style="margin-top:10px; padding-top:8px; border-top:1px dashed #d97706; font-size:12.5px; font-weight:800; color:#92400e;">${escapeHtml(d.aiHighlightNotes)}</div>` : ""}
+      </div>
+      ` : ""}
+
+      <div class="total-box">
+        <div>
+          <div class="label">السعر الإجمالي للباقة الكاملة</div>
+          <div class="sub">يشمل كافة الخدمات الموضحة أعلاه • الأسعار خاضعة للتوافر لحين تثبيت الحجز</div>
+        </div>
+        <div class="amount">${totals.totalSell.toLocaleString("en-US")} ${escapeHtml(sym)}</div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <div>ندلان تورز (NADLAN TOURS) — نتمنى لكم رحلة سعيدة وممتعة ✈️</div>
+      <div>رقم المرجع: ${escapeHtml(d.quoteCode)}</div>
+    </div>
+  </div>
+
+  <script>
+    window.addEventListener("load", function() {
+      setTimeout(function() {
+        window.print();
+      }, 350);
+    });
+  </script>
+</body>
+</html>`;
+
+  const printWin = window.open("", "_blank", "width=920,height=860");
+  if (!printWin) {
+    showToast("يرجى السماح بفتح النوافذ المنبثقة (Pop-ups) لتوليد ملف PDF");
+    return;
+  }
+  printWin.document.open();
+  printWin.document.write(pdfHtml);
+  printWin.document.close();
+  showToast("📄 تم فتح عرض السعر الجاهز للحفظ كـ PDF");
+}
+
+function ntRenderQuoteBuilderWorkspace() {
+  const container = document.getElementById("nt-admin-quotes-workspace");
+  if (!container) return;
+
+  const d = ntEnsureQuoteDraft();
+  const totals = ntComputeQuoteTotals(d);
+  const sym = ntGetCurrencySymbol(d.currency);
+
+  const badge = document.getElementById("nt-quotes-tab-badge");
+  if (badge) badge.textContent = String(ntQuotesList.length);
+
+  container.innerHTML = `
+    <input id="nt-quote-hidden-file-input" type="file" accept="image/*,.pdf" class="hidden" onchange="ntHandleQuoteImageOrFile(this.files[0], this.dataset.targetType || 'flight')" />
+
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <!-- العمود الأيمن: نموذج بناء عرض السعر -->
+      <div class="lg:col-span-8 space-y-5">
+        <div class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <div>
+              <h2 class="text-lg sm:text-xl font-black text-slate-900">💼 إنشاء عرض سعر احترافي (PDF)</h2>
+              <p class="text-xs font-bold text-slate-500">الصق صورة الطيران أو الفندق أو التوصيل (Ctrl+V) وسيقوم الذكاء الاصطناعي باستخراج البيانات وتنسيق العرض</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="px-3 py-1 rounded-full bg-brand-100 text-brand-900 text-xs font-black">${escapeHtml(d.quoteCode)}</span>
+              <button type="button" onclick="ntResetNewQuote()" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-extrabold cursor-pointer">
+                + عرض جديد
+              </button>
+            </div>
+          </div>
+
+          <div id="nt-quote-extract-banner" class="hidden rounded-2xl bg-amber-50 border border-amber-300 px-4 py-3 text-xs font-black text-amber-950 flex items-center gap-2">
+            <span class="animate-spin">⏳</span>
+            <span id="nt-quote-extract-banner-text">جاري تحليل الصورة...</span>
+          </div>
+
+          <!-- بيانات الزبون الأساسية -->
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-xs font-extrabold text-slate-700 mb-1">اسم الزبون *</label>
+              <input id="nt-q-customer-name" type="text" value="${escapeHtml(d.customerName)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="مثال: محمد أحمد" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-bold" />
+            </div>
+            <div>
+              <label class="block text-xs font-extrabold text-slate-700 mb-1">الوجهة السياحية</label>
+              <input id="nt-q-destination" type="text" value="${escapeHtml(d.destination)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="مثال: باتومي / إسطنبول / دبي" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-bold" />
+            </div>
+            <div>
+              <label class="block text-xs font-extrabold text-slate-700 mb-1">العملة</label>
+              <select id="nt-q-currency" onchange="ntRefreshQuotePriceSummary()" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-extrabold bg-white">
+                <option value="ILS" ${d.currency === "ILS" ? "selected" : ""}>شيكل (₪ ILS)</option>
+                <option value="USD" ${d.currency === "USD" ? "selected" : ""}>دولار ($ USD)</option>
+                <option value="EUR" ${d.currency === "EUR" ? "selected" : ""}>يورو (€ EUR)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-xs font-extrabold text-slate-700 mb-1">تواريخ السفر</label>
+              <input id="nt-q-travel-dates" type="text" value="${escapeHtml(d.travelDates)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="2026-12-10 إلى 2026-12-15" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-bold" />
+            </div>
+            <div>
+              <label class="block text-xs font-extrabold text-slate-700 mb-1">عدد البالغين</label>
+              <input id="nt-q-adults" type="number" min="1" value="${d.adultsCount}" oninput="ntSyncQuoteDraftFromDom()" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-bold" />
+            </div>
+            <div>
+              <label class="block text-xs font-extrabold text-slate-700 mb-1">عدد الأطفال</label>
+              <input id="nt-q-children" type="number" min="0" value="${d.childrenCount}" oninput="ntSyncQuoteDraftFromDom()" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs sm:text-sm font-bold" />
+            </div>
+          </div>
+
+          <!-- 1. قسم الطيران -->
+          <div onclick="ntSetActiveQuotePasteTarget('flight')" id="nt-quote-paste-zone-flight" class="rounded-2xl border-2 border-dashed border-slate-300 p-4 space-y-3.5 transition">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="inline-flex items-center gap-2 text-sm font-black text-sky-950 cursor-pointer">
+                <input id="nt-q-has-flight" type="checkbox" ${d.hasFlight ? "checked" : ""} onchange="ntRefreshQuotePriceSummary()" class="w-4 h-4 rounded text-brand-700" />
+                <span>✈️ 1. تذاكر الطيران (اضغط هنا للصق صورة الطيران بـ Ctrl+V)</span>
+              </label>
+              <div class="flex items-center gap-1.5">
+                <button type="button" onclick="ntSetActiveQuotePasteTarget('flight'); showToast('جاهز للصق صورة الطيران: اضغط Ctrl+V الآن');" class="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-slate-950 text-xs font-black cursor-pointer">
+                  📋 لصق صورة الطيران
+                </button>
+                <button type="button" onclick="ntTriggerQuoteFileUpload('flight')" class="px-3 py-1.5 rounded-xl bg-sky-100 hover:bg-sky-200 text-sky-900 text-xs font-extrabold cursor-pointer">
+                  📁 رفع صورة/PDF
+                </button>
+              </div>
+            </div>
+
+            ${d.flightImagePreview ? `<div class="flex items-center gap-3 bg-sky-50 p-2 rounded-xl border border-sky-200"><img src="${d.flightImagePreview}" class="h-14 w-24 object-cover rounded-lg border" /><span class="text-xs font-bold text-sky-900">تم إرفاق صورة الطيران واستخراج البيانات</span></div>` : ""}
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 mb-1">شركة الطيران</label>
+                <input id="nt-q-flight-airline" type="text" value="${escapeHtml(d.flightAirline)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="مثال: Turkish Airlines / Arkia" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 mb-1">المسار (من ⇄ إلى)</label>
+                <input id="nt-q-flight-route" type="text" value="${escapeHtml(d.flightRoute)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="TLV ⇄ BUS" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 mb-1">موعد الذهاب</label>
+                <input id="nt-q-outbound-date" type="text" value="${escapeHtml(d.outboundDate)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="2026-12-10 09:30" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 mb-1">موعد العودة</label>
+                <input id="nt-q-return-date" type="text" value="${escapeHtml(d.returnDate)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="2026-12-15 18:45" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white" />
+              </div>
+            </div>
+
+            <!-- خيار الحقائب -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-sky-50/70 p-3 rounded-xl border border-sky-100">
+              <div>
+                <label class="block text-[11px] font-extrabold text-sky-950 mb-1">🧳 هل السعر يشمل شنطات (حقائب شحن)؟</label>
+                <select id="nt-q-baggage-included" onchange="ntToggleQuoteBaggageFields()" class="w-full px-3 py-2 rounded-xl border border-sky-200 text-xs font-black bg-white">
+                  <option value="yes" ${d.baggageIncluded ? "selected" : ""}>✅ نعم — شامل حقائب شحن</option>
+                  <option value="no" ${!d.baggageIncluded ? "selected" : ""}>🎒 لا — حقيبة يد فقط (بدون شحن)</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-[11px] font-extrabold text-sky-950 mb-1">تفاصيل ووزن الحقائب</label>
+                <input id="nt-q-baggage-weight" type="text" value="${escapeHtml(d.baggageWeight)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="23 كجم + حقيبة يد 8 كجم" class="w-full px-3 py-2 rounded-xl border border-sky-200 text-xs font-bold bg-white" />
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-[11px] font-bold text-slate-600 mb-1">تفاصيل إضافية للطيران (أرقام الرحلات / ترانزيت)</label>
+              <input id="nt-q-flight-details" type="text" value="${escapeHtml(d.flightDetails)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="رحلة مباشرة / توقف قصير..." class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white" />
+            </div>
+
+            <!-- أسعار الطيران (للزبون + النت للإدارة فقط) -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div class="bg-emerald-50/80 border border-emerald-200 rounded-xl p-2.5">
+                <label class="block text-[11px] font-black text-emerald-950 mb-1">💰 سعر الطيران للزبون (${sym})</label>
+                <input id="nt-q-flight-sell" type="number" step="any" value="${escapeHtml(d.flightSellPrice)}" oninput="ntRefreshQuotePriceSummary()" placeholder="0" class="w-full px-3 py-1.5 rounded-lg border border-emerald-300 text-xs font-black bg-white" dir="ltr" />
+              </div>
+              <div class="bg-rose-50/80 border border-rose-200 rounded-xl p-2.5">
+                <label class="block text-[11px] font-black text-rose-950 mb-1">🔒 سعر النت للطيران — للإدارة فقط (${sym})</label>
+                <input id="nt-q-flight-net" type="number" step="any" value="${escapeHtml(d.flightNetPrice)}" oninput="ntRefreshQuotePriceSummary()" placeholder="0" class="w-full px-3 py-1.5 rounded-lg border border-rose-300 text-xs font-black bg-white" dir="ltr" />
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. قسم الفندق -->
+          <div onclick="ntSetActiveQuotePasteTarget('hotel')" id="nt-quote-paste-zone-hotel" class="rounded-2xl border-2 border-dashed border-slate-300 p-4 space-y-3.5 transition">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="inline-flex items-center gap-2 text-sm font-black text-indigo-950 cursor-pointer">
+                <input id="nt-q-has-hotel" type="checkbox" ${d.hasHotel ? "checked" : ""} onchange="ntRefreshQuotePriceSummary()" class="w-4 h-4 rounded text-brand-700" />
+                <span>🏨 2. الفندق والإقامة (اضغط هنا للصق صورة الفندق بـ Ctrl+V)</span>
+              </label>
+              <div class="flex items-center gap-1.5">
+                <button type="button" onclick="ntSetActiveQuotePasteTarget('hotel'); showToast('جاهز للصق صورة الفندق: اضغط Ctrl+V الآن');" class="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-slate-950 text-xs font-black cursor-pointer">
+                  📋 لصق صورة الفندق
+                </button>
+                <button type="button" onclick="ntTriggerQuoteFileUpload('hotel')" class="px-3 py-1.5 rounded-xl bg-indigo-100 hover:bg-indigo-200 text-indigo-900 text-xs font-extrabold cursor-pointer">
+                  📁 رفع صورة/PDF
+                </button>
+              </div>
+            </div>
+
+            ${d.hotelImagePreview ? `<div class="flex items-center gap-3 bg-indigo-50 p-2 rounded-xl border border-indigo-200"><img src="${d.hotelImagePreview}" class="h-14 w-24 object-cover rounded-lg border" /><span class="text-xs font-bold text-indigo-900">تم إرفاق صورة الفندق واستخراج البيانات</span></div>` : ""}
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 mb-1">اسم الفندق</label>
+                <input id="nt-q-hotel-name" type="text" value="${escapeHtml(d.hotelName)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="اسم الفندق" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 mb-1">التصنيف</label>
+                <select id="nt-q-hotel-stars" onchange="ntSyncQuoteDraftFromDom()" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white">
+                  <option value="5 نجوم" ${d.hotelStars === "5 نجوم" ? "selected" : ""}>5 نجوم ★★★★★</option>
+                  <option value="4 نجوم" ${d.hotelStars === "4 نجوم" ? "selected" : ""}>4 نجوم ★★★★</option>
+                  <option value="3 نجوم" ${d.hotelStars === "3 نجوم" ? "selected" : ""}>3 نجوم ★★★</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 mb-1">عدد الليالي</label>
+                <input id="nt-q-hotel-nights" type="text" value="${escapeHtml(d.hotelNights)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="5 ليالي" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white" />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 mb-1">نوع الغرفة</label>
+                <input id="nt-q-hotel-room" type="text" value="${escapeHtml(d.hotelRoomType)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="غرفة ديلوكس مزدوجة" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 mb-1">نظام الوجبات</label>
+                <input id="nt-q-hotel-meals" type="text" value="${escapeHtml(d.hotelMeals)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="شامل الإفطار / نصف إقامة" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 mb-1">تاريخ الدخول</label>
+                <input id="nt-q-hotel-checkin" type="text" value="${escapeHtml(d.hotelCheckIn)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="2026-12-10" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 mb-1">تاريخ الخروج</label>
+                <input id="nt-q-hotel-checkout" type="text" value="${escapeHtml(d.hotelCheckOut)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="2026-12-15" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white" />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div class="bg-emerald-50/80 border border-emerald-200 rounded-xl p-2.5">
+                <label class="block text-[11px] font-black text-emerald-950 mb-1">💰 سعر الفندق للزبون (${sym})</label>
+                <input id="nt-q-hotel-sell" type="number" step="any" value="${escapeHtml(d.hotelSellPrice)}" oninput="ntRefreshQuotePriceSummary()" placeholder="0" class="w-full px-3 py-1.5 rounded-lg border border-emerald-300 text-xs font-black bg-white" dir="ltr" />
+              </div>
+              <div class="bg-rose-50/80 border border-rose-200 rounded-xl p-2.5">
+                <label class="block text-[11px] font-black text-rose-950 mb-1">🔒 سعر النت للفندق — للإدارة فقط (${sym})</label>
+                <input id="nt-q-hotel-net" type="number" step="any" value="${escapeHtml(d.hotelNetPrice)}" oninput="ntRefreshQuotePriceSummary()" placeholder="0" class="w-full px-3 py-1.5 rounded-lg border border-rose-300 text-xs font-black bg-white" dir="ltr" />
+              </div>
+            </div>
+          </div>
+
+          <!-- 3. قسم التوصيل (اختياري) -->
+          <div onclick="ntSetActiveQuotePasteTarget('transfer')" id="nt-quote-paste-zone-transfer" class="rounded-2xl border-2 border-dashed border-slate-300 p-4 space-y-3.5 transition">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="inline-flex items-center gap-2 text-sm font-black text-amber-950 cursor-pointer">
+                <input id="nt-q-has-transfer" type="checkbox" ${d.hasTransfer ? "checked" : ""} onchange="ntRefreshQuotePriceSummary()" class="w-4 h-4 rounded text-brand-700" />
+                <span>🚐 3. التوصيل والمواصلات (اختياري — الصق صورة التوصيل بـ Ctrl+V)</span>
+              </label>
+              <div class="flex items-center gap-1.5">
+                <button type="button" onclick="ntSetActiveQuotePasteTarget('transfer'); showToast('جاهز للصق صورة التوصيل: اضغط Ctrl+V الآن');" class="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-slate-950 text-xs font-black cursor-pointer">
+                  📋 لصق صورة التوصيل
+                </button>
+                <button type="button" onclick="ntTriggerQuoteFileUpload('transfer')" class="px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-extrabold cursor-pointer">
+                  📁 رفع صورة/PDF
+                </button>
+              </div>
+            </div>
+
+            ${d.transferImagePreview ? `<div class="flex items-center gap-3 bg-amber-50 p-2 rounded-xl border border-amber-200"><img src="${d.transferImagePreview}" class="h-14 w-24 object-cover rounded-lg border" /><span class="text-xs font-bold text-amber-900">تم إرفاق صورة التوصيل</span></div>` : ""}
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 mb-1">نوع التوصيل</label>
+                <input id="nt-q-transfer-type" type="text" value="${escapeHtml(d.transferType)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="توصيل خاص VIP" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 mb-1">من</label>
+                <input id="nt-q-transfer-from" type="text" value="${escapeHtml(d.transferFrom)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="المطار" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 mb-1">إلى</label>
+                <input id="nt-q-transfer-to" type="text" value="${escapeHtml(d.transferTo)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="الفندق" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white" />
+              </div>
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold text-slate-600 mb-1">ملاحظات التوصيل</label>
+              <input id="nt-q-transfer-notes" type="text" value="${escapeHtml(d.transferNotes)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="استقبال من المطار ذهاب وعودة" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white" />
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div class="bg-emerald-50/80 border border-emerald-200 rounded-xl p-2.5">
+                <label class="block text-[11px] font-black text-emerald-950 mb-1">💰 سعر التوصيل للزبون (${sym})</label>
+                <input id="nt-q-transfer-sell" type="number" step="any" value="${escapeHtml(d.transferSellPrice)}" oninput="ntRefreshQuotePriceSummary()" placeholder="0" class="w-full px-3 py-1.5 rounded-lg border border-emerald-300 text-xs font-black bg-white" dir="ltr" />
+              </div>
+              <div class="bg-rose-50/80 border border-rose-200 rounded-xl p-2.5">
+                <label class="block text-[11px] font-black text-rose-950 mb-1">🔒 سعر النت للتوصيل — للإدارة فقط (${sym})</label>
+                <input id="nt-q-transfer-net" type="number" step="any" value="${escapeHtml(d.transferNetPrice)}" oninput="ntRefreshQuotePriceSummary()" placeholder="0" class="w-full px-3 py-1.5 rounded-lg border border-rose-300 text-xs font-black bg-white" dir="ltr" />
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. تنسيق الرحلة بالذكاء الاصطناعي -->
+          <div class="rounded-2xl bg-gradient-to-br from-slate-900 via-brand-950 to-slate-900 text-white p-4 sm:p-5 space-y-3 border border-amber-400/40">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-sm sm:text-base font-black text-amber-300">✨ تنسيق برنامج الرحلة بالذكاء الاصطناعي لملف الزبون</h3>
+                <p class="text-[11px] text-slate-300 font-bold">يرتّب تفاصيل الرحلة بأسلوب جذاب للزبون دون إظهار سعر النت</p>
+              </div>
+              <button
+                id="nt-q-ai-generate-btn"
+                type="button"
+                onclick="ntGenerateAiItineraryForQuote()"
+                class="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-500 text-slate-950 text-xs font-black shadow-sm transition cursor-pointer"
+              >
+                🤖 رتّب الرحلة بالذكاء الاصطناعي
+              </button>
+            </div>
+            <textarea
+              id="nt-q-ai-itinerary"
+              rows="5"
+              oninput="ntSyncQuoteDraftFromDom()"
+              placeholder="اضغط على زر 'رتّب الرحلة بالذكاء الاصطناعي' ليقوم النظام بصياغة تفاصيل الرحلة بشكل احترافي للزبون..."
+              class="w-full px-3.5 py-2.5 rounded-2xl bg-white/95 text-slate-900 text-xs sm:text-sm font-bold leading-relaxed"
+            >${escapeHtml(d.aiFormattedItinerary)}</textarea>
+            <input
+              id="nt-q-ai-notes"
+              type="text"
+              value="${escapeHtml(d.aiHighlightNotes)}"
+              oninput="ntSyncQuoteDraftFromDom()"
+              placeholder="ملاحظة ختامية للزبون في أسفل العرض (اختياري)"
+              class="w-full px-3.5 py-2 rounded-xl bg-white/95 text-slate-900 text-xs font-bold"
+            />
+          </div>
+
+          <!-- ملخص الأسعار (الإجمالي للزبون + النت والربح للإدارة فقط) -->
+          <div class="rounded-2xl bg-slate-950 text-white p-4 sm:p-5 space-y-3 border border-slate-800">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
+              <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-300 cursor-pointer">
+                <input id="nt-q-use-manual-total" type="checkbox" ${d.useManualTotalSell ? "checked" : ""} onchange="ntRefreshQuotePriceSummary()" class="w-4 h-4 rounded" />
+                <span>تحديد سعر إجمالي موحد للباقة يدوياً (بدلاً من جمع البنود)</span>
+              </label>
+              <input id="nt-q-manual-total" type="number" step="any" value="${escapeHtml(d.manualTotalSellPrice)}" oninput="ntRefreshQuotePriceSummary()" placeholder="السعر الإجمالي للزبون" class="w-40 px-3 py-1.5 rounded-xl bg-white text-slate-950 text-xs font-black" dir="ltr" />
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
+              <div class="rounded-2xl bg-white/10 p-3 border border-amber-400/30">
+                <span class="block text-[11px] font-bold text-amber-200">السعر المعروض للزبون</span>
+                <span id="nt-q-summary-sell" class="text-lg font-black text-amber-400" dir="ltr">${totals.totalSell.toLocaleString("en-US")} ${sym}</span>
+              </div>
+              <div class="rounded-2xl bg-rose-950/60 p-3 border border-rose-400/30">
+                <span class="block text-[11px] font-bold text-rose-200">🔒 إجمالي سعر النت (مخفي عن الزبون)</span>
+                <span id="nt-q-summary-net" class="text-lg font-black text-rose-300" dir="ltr">${totals.totalNet.toLocaleString("en-US")} ${sym}</span>
+              </div>
+              <div class="rounded-2xl bg-emerald-950/60 p-3 border border-emerald-400/30">
+                <span class="block text-[11px] font-bold text-emerald-200">📈 صافي الربح (للإدارة فقط)</span>
+                <span id="nt-q-summary-profit" class="text-lg font-black ${totals.profit >= 0 ? "text-emerald-400" : "text-rose-400"}" dir="ltr">${totals.profit >= 0 ? "+" : ""}${totals.profit.toLocaleString("en-US")} ${sym}</span>
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-[11px] font-bold text-slate-400 mb-1">🔒 ملاحظات داخلية للإدارة (لا تظهر للزبون)</label>
+              <input id="nt-q-internal-notes" type="text" value="${escapeHtml(d.internalAdminNotes)}" oninput="ntSyncQuoteDraftFromDom()" placeholder="اسم المورد، رقم مرجع النت، ملاحظات الموظف..." class="w-full px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-white text-xs font-bold" />
+            </div>
+
+            <div class="flex flex-wrap items-center gap-3 pt-2">
+              <button
+                type="button"
+                onclick="ntSaveCurrentQuote()"
+                class="flex-1 min-w-[180px] px-5 py-3 rounded-2xl bg-brand-700 hover:bg-brand-800 text-white text-xs sm:text-sm font-black shadow-md transition cursor-pointer"
+              >
+                💾 حفظ في السيستم (مع سعر النت)
+              </button>
+              <button
+                type="button"
+                onclick="ntExportQuoteAsPdf()"
+                class="flex-1 min-w-[200px] px-5 py-3 rounded-2xl bg-amber-400 hover:bg-amber-500 text-slate-950 text-xs sm:text-sm font-black shadow-md transition cursor-pointer"
+              >
+                📄 إصدار عرض سعر PDF للزبون
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- العمود الأيسر: سجل عروض الأسعار المحفوظة للإدارة -->
+      <div class="lg:col-span-4 space-y-4">
+        <div class="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs space-y-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h3 class="text-base font-black text-slate-900">🗂️ سجل عروض الأسعار</h3>
+              <p class="text-[11px] font-bold text-slate-500">يعرض سعر الزبون + سعر النت والربح للإدارة</p>
+            </div>
+            <span id="nt-saved-quotes-count" class="px-2.5 py-1 rounded-full bg-brand-100 text-brand-900 text-xs font-black">${ntQuotesList.length}</span>
+          </div>
+
+          <input
+            type="text"
+            value="${escapeHtml(ntQuoteSearchQuery)}"
+            oninput="ntQuoteSearchQuery = this.value; ntRenderSavedQuotesList();"
+            placeholder="🔍 بحث باسم الزبون أو الوجهة أو رقم العرض..."
+            class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold"
+          />
+
+          <div id="nt-saved-quotes-list" class="space-y-3 max-h-[760px] overflow-y-auto pr-0.5"></div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  ntSetActiveQuotePasteTarget(ntActiveQuotePasteTarget || "flight");
+  ntRenderSavedQuotesList();
+}
+
+function ntRenderSavedQuotesList() {
+  const listEl = document.getElementById("nt-saved-quotes-list");
+  const countEl = document.getElementById("nt-saved-quotes-count");
+  const tabBadge = document.getElementById("nt-quotes-tab-badge");
+  if (tabBadge) tabBadge.textContent = String(ntQuotesList.length);
+  if (countEl) countEl.textContent = String(ntQuotesList.length);
+  if (!listEl) return;
+
+  const q = ntQuoteSearchQuery.trim().toLowerCase();
+  const filtered = q
+    ? ntQuotesList.filter((item) =>
+        [item.customerName, item.destination, item.quoteCode, item.hotelName, item.flightAirline]
+          .join(" ")
+          .toLowerCase()
+          .includes(q)
+      )
+    : ntQuotesList;
+
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="text-xs text-slate-400 text-center py-8 bg-slate-50 rounded-2xl border border-slate-200">لا توجد عروض أسعار محفوظة بعد</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered
+    .map((item) => {
+      const totals = item.computedTotals || ntComputeQuoteTotals(item);
+      const sym = ntGetCurrencySymbol(item.currency);
+      const bagLabel = item.hasFlight
+        ? item.baggageIncluded
+          ? "🧳 شامل حقائب"
+          : "🎒 بدون حقائب"
+        : "";
+
+      return `
+        <div class="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/80 hover:bg-white transition space-y-2.5">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="text-sm font-black text-slate-900">${escapeHtml(item.customerName)}</span>
+                <span class="px-2 py-0.5 rounded-full bg-brand-100 text-brand-900 text-[10px] font-black">${escapeHtml(item.quoteCode)}</span>
+              </div>
+              <p class="text-xs text-slate-600 font-bold mt-0.5">📍 ${escapeHtml(item.destination || "وجهة غير محددة")} ${bagLabel ? `• ${bagLabel}` : ""}</p>
+            </div>
+          </div>
+
+          <!-- تفاصيل مالية للإدارة فقط -->
+          <div class="grid grid-cols-3 gap-1.5 text-center bg-white p-2 rounded-xl border border-slate-200 text-[11px]">
+            <div>
+              <span class="block text-slate-500 font-bold">للزبون</span>
+              <strong class="text-slate-950 font-black" dir="ltr">${totals.totalSell.toLocaleString("en-US")} ${sym}</strong>
+            </div>
+            <div class="border-x border-slate-100">
+              <span class="block text-rose-600 font-bold">🔒 النت</span>
+              <strong class="text-rose-700 font-black" dir="ltr">${totals.totalNet.toLocaleString("en-US")} ${sym}</strong>
+            </div>
+            <div>
+              <span class="block text-emerald-600 font-bold">الربح</span>
+              <strong class="text-emerald-700 font-black" dir="ltr">${totals.profit >= 0 ? "+" : ""}${totals.profit.toLocaleString("en-US")} ${sym}</strong>
+            </div>
+          </div>
+
+          ${item.internalAdminNotes ? `<p class="text-[11px] text-slate-600 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg font-bold">🔒 ${escapeHtml(item.internalAdminNotes)}</p>` : ""}
+
+          <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <button type="button" onclick='ntExportQuoteAsPdf(${JSON.stringify(item).replace(/'/g, "&#39;")})' class="px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-slate-950 text-[11px] font-black cursor-pointer">
+              📄 PDF للزبون
+            </button>
+            <button type="button" onclick="ntEditSavedQuote('${escapeHtml(item.id)}')" class="px-2.5 py-1.5 rounded-xl bg-brand-700 hover:bg-brand-800 text-white text-[11px] font-extrabold cursor-pointer">
+              ✏️ تعديل
+            </button>
+            <button type="button" onclick="ntDeleteSavedQuote('${escapeHtml(item.id)}')" class="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer">
+              حذف
+            </button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+// التقاط Ctrl+V عند فتح تبويب عرض السعر لتوجيه الصورة مباشرة إلى الطيران أو الفندق أو التوصيل
+document.addEventListener(
+  "paste",
+  async (event) => {
+    const quoteWorkspace = document.getElementById("nt-admin-quotes-workspace");
+    if (!quoteWorkspace || quoteWorkspace.classList.contains("hidden")) return;
+
+    const pastedImage = extractImageFileFromClipboardEvent(event);
+    if (!pastedImage) return;
+
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    await ntHandleQuoteImageOrFile(pastedImage, ntActiveQuotePasteTarget || "flight");
+  },
+  true
+);
+
+// ربط تهيئة تبويب عرض السعر مع فتح قسم الإدارة
+const _origSwitchPortalForQuotes = typeof switchPortal === "function" ? switchPortal : null;
+if (_origSwitchPortalForQuotes) {
+  switchPortal = function (portal) {
+    _origSwitchPortalForQuotes.call(this, portal);
+    if (portal === "admin") {
+      ntInjectAdminQuoteTabAndPanel();
+      ntLoadQuotesFromServer();
+    }
+  };
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+  setTimeout(() => {
+    ntInjectAdminQuoteTabAndPanel();
+  }, 200);
+});
